@@ -129,4 +129,3 @@ rather than through the Service.
 | serviceAccount.create | bool | `true` | Create the ServiceAccount named by `serviceAccount.name`. Set to false to use an existing ServiceAccount. |
 | serviceAccount.name | string | `"toolhive-registry-server"` | ServiceAccount name used by the pods and RBAC bindings. When `serviceAccount.create` is false, this account must already exist in the release namespace. |
 | tolerations | list | `[]` | Tolerations that allow Registry Server pods to be scheduled on tainted nodes. |
-

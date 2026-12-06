@@ -30,7 +30,10 @@ tasks:
   helm-docs:
     desc: Generate Helm chart documentation
     cmds:
-      - command -v helm-docs >/dev/null 2>&1 || go install github.com/norwoodj/helm-docs/cmd/helm-docs@latest
+      # Pinned so a new helm-docs release cannot change the generated README
+      # and fail the "Lint and Test Helm Charts" check. Keep in sync with
+      # .github/workflows/create-release-pr.yml.
+      - go install github.com/norwoodj/helm-docs/cmd/helm-docs@v1.15.1
       - helm-docs --chart-search-root=deploy/charts
 
   install-sqlc:

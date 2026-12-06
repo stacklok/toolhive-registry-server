@@ -45,7 +45,7 @@ jobs:
           go-version: 'stable'
 
       - name: Setup helm-docs
-        run: go install github.com/norwoodj/helm-docs/cmd/helm-docs@latest
+        run: go install github.com/norwoodj/helm-docs/cmd/helm-docs@v1.15.1
 
       - name: Create Release PR
         id: release
