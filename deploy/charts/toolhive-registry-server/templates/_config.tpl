@@ -21,10 +21,10 @@ pods.
 {{-     $_ := set $cfg.database "sslMode" $gp.sslMode -}}
 {{-   end -}}
 {{- end -}}
+{{- if not (or (kindIs "invalid" .Values.configOverrides) (kindIs "string" .Values.configOverrides)) -}}
+{{-   fail (printf "configOverrides must be a template string, got %s" (kindOf .Values.configOverrides)) -}}
+{{- end -}}
 {{- with .Values.configOverrides -}}
-{{-   if not (kindIs "string" .) -}}
-{{-     fail (printf "configOverrides must be a template string, got %s" (kindOf .)) -}}
-{{-   end -}}
 {{- /* A tpl error quotes the template text, so the comment names the value. */ -}}
 {{-   $overrides := tpl (print "{{/* configOverrides */}}" .) $ | fromYaml -}}
 {{-   if hasKey $overrides "Error" -}}

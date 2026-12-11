@@ -41,11 +41,14 @@ tasks:
     cmds:
       # Pinned so a new plugin release cannot change test results. Helm 4
       # verifies plugin provenance by default and this plugin publishes none,
-      # hence --verify=false. `helm plugin install` fails when the plugin is
-      # already installed, so install only when it is missing.
+      # hence --verify=false, a flag Helm 3 does not have. `helm plugin
+      # install` fails when the plugin is already installed, so install only
+      # when it is missing.
       - |
         if ! helm plugin list 2>/dev/null | grep -q '^unittest\s'; then
-          helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.0.3 --verify=false
+          verify_flag="--verify=false"
+          case "$(helm version --short)" in v3.*) verify_flag="" ;; esac
+          helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.0.3 $verify_flag
         fi
       - helm unittest deploy/charts/toolhive-registry-server
 

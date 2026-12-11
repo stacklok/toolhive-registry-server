@@ -75,3 +75,31 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "configOverrides must be a template string, got map"
+
+  - it: "TestConfigOverrides_InvalidFails: false instead of a template string fails naming configOverrides"
+    set:
+      configOverrides: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "configOverrides must be a template string"
+
+  - it: "TestConfigOverrides_InvalidFails: an empty map instead of a template string fails naming configOverrides"
+    set:
+      configOverrides: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: "configOverrides must be a template string"
+
+  - it: "TestConfigOverrides_InvalidFails: an empty list instead of a template string fails naming configOverrides"
+    set:
+      configOverrides: []
+    asserts:
+      - failedTemplate:
+          errorPattern: "configOverrides must be a template string"
+
+  - it: "TestConfigOverrides_InvalidFails: zero instead of a template string fails naming configOverrides"
+    set:
+      configOverrides: 0
+    asserts:
+      - failedTemplate:
+          errorPattern: "configOverrides must be a template string"
