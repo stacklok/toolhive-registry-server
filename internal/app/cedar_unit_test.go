@@ -145,6 +145,7 @@ func TestAuditDecision(t *testing.T) {
 		wantReason    any
 		wantPrincipal any
 		wantTarget    map[string]any
+		wantAnonymous bool
 	}{
 		{name: "allow is the request's own event", user: "alice",
 			decision: cedar.Decision{Principal: alice, Allowed: true},
@@ -168,6 +169,9 @@ func TestAuditDecision(t *testing.T) {
 		{name: "evaluation error is the request's event with outcome error", user: "alice",
 			decision: cedar.Decision{Principal: alice, Allowed: true, Err: cedar.ErrEvaluation},
 			wantType: auditmw.EventSourceUpdate, wantOutcome: "error", wantPrincipal: alice},
+		{name: "evaluation error for an anonymous caller is its request's event with outcome error",
+			decision: cedar.Decision{Principal: cedar.AnonymousPrincipal, Err: cedar.ErrEvaluation},
+			wantType: auditmw.EventSourceUpdate, wantOutcome: "error", wantAnonymous: true},
 	}
 
 	for _, tt := range tests {
@@ -193,6 +197,9 @@ func TestAuditDecision(t *testing.T) {
 			assert.Equal(t, tt.wantReason, extra["reason"])
 			if tt.wantTarget != nil {
 				assert.Equal(t, tt.wantTarget, event["target"])
+			}
+			if tt.wantAnonymous {
+				assert.Equal(t, map[string]any{"principal_kind": "anonymous"}, event["subjects"])
 			}
 		})
 	}

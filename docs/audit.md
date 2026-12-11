@@ -129,11 +129,13 @@ anonymous refusal never carries them, even when authentication had verified
 a token before the request was refused. In Cedar mode every event the policy
 decided also carries `metadata.extra.policy_revision`.
 
-A request with no verified caller writes no request event. With `auth.mode:
-anonymous` no request event is written; refusals, such as a 401 on a route
-that needs a caller or a Cedar deny, are still written, bounded by the
-anonymous budget (see [Refusals](#refusals)). The server logs a warning at
-startup when audit is enabled in that mode.
+A request with no verified caller, which is every request with `auth.mode:
+anonymous`, writes no request event. Two kinds of event are still written
+for such a request, with an anonymous actor and within the anonymous budget:
+refusals, such as a 401 on a route that needs a caller or a Cedar deny (see
+[Refusals](#refusals)), and, in Cedar mode, the event of a request the policy
+decided and the server then failed, with outcome `error`. The server logs a
+warning at startup when audit is enabled in anonymous mode.
 
 ### Outcome and reason
 

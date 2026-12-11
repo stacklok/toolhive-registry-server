@@ -53,17 +53,23 @@ type requestEvent struct {
 }
 
 // logRequest writes the event of a request the server served. A request with
-// no verified caller, such as an anonymous read, has no event. A verified
-// caller authentication could not name is passed to the builder anyway, which
-// refuses it and counts it on stacklok.audit.event.errors with reason
-// no_actor.
+// no verified caller, such as an anonymous read, has no event, unless the
+// authorization policy decided it and the server then failed: that event has
+// an anonymous actor and outcome error, and the refusal limiter bounds it. A
+// verified caller authentication could not name is passed to the builder
+// anyway, which refuses it and counts it on stacklok.audit.event.errors with
+// reason no_actor.
 func (rec *Recorder) logRequest(r *http.Request, e requestEvent) {
 	ctx := r.Context()
-	if _, ok := audit.ActorFromContext(ctx); !ok && !isUnidentified(ctx) {
-		return
-	}
+	outcome := OutcomeFromStatus(e.status)
 	opts := []audit.EventOption{
 		audit.WithSource(SourceFromRequest(r)), audit.WithExtra(e.extra), audit.WithExtra(requestExtra(ctx)),
+	}
+	if _, ok := audit.ActorFromContext(ctx); !ok && !isUnidentified(ctx) {
+		if !isPolicyDecided(ctx) || outcome != audit.OutcomeError {
+			return
+		}
+		opts = append(opts, audit.WithActor(audit.NewAnonymousActor()))
 	}
 	if reason := reasonFromStatus(e.status); reason != "" {
 		opts = append(opts, audit.WithReason(reason))
@@ -71,7 +77,7 @@ func (rec *Recorder) logRequest(r *http.Request, e requestEvent) {
 	if len(e.payload) > 0 {
 		opts = append(opts, audit.WithPayload(json.RawMessage(e.payload)))
 	}
-	events, err := rec.builder.NewEvent(ctx, e.eventType, requestTarget(e.target), OutcomeFromStatus(e.status), opts...)
+	events, err := rec.builder.NewEvent(ctx, e.eventType, requestTarget(e.target), outcome, opts...)
 	if err != nil {
 		rec.warnNotBuilt(ctx, e.eventType, err)
 		return

@@ -222,7 +222,9 @@ is recorded on the request's own events, not as a separate event:
   refusal with reason `policy_denied`, and an anonymous caller on an action
   that needs authentication one with reason `missing_token`. Anonymous
   refusals share the budget of 100 lines a minute.
-- An evaluation error is the request's event, with outcome `error`.
+- An evaluation error is the request's event, with outcome `error`. For an
+  anonymous caller that event has an anonymous actor, records the server's
+  own host as source, and shares the anonymous budget.
 
 Every event of a verified caller carries `subjects.cedar_principal`, the
 opaque principal id the policy evaluated, so an event can be joined to the

@@ -64,6 +64,8 @@ type requestState struct {
 	// unidentified is set when authentication verified the caller but could
 	// not name it, so its events cannot be built.
 	unidentified bool
+	// policyDecided is set once the authorization policy decided the request.
+	policyDecided bool
 	// subjects are the keys the subject enricher adds to the request's
 	// events, and extra the keys added to their metadata.extra.
 	subjects map[string]string
@@ -186,6 +188,9 @@ func RecordPolicyDecision(ctx context.Context, principal, revision string) {
 		return
 	}
 	state.setExtra(extraKeyPolicyRevision, revision)
+	state.mu.Lock()
+	state.policyDecided = true
+	state.mu.Unlock()
 	if principal != "" {
 		state.setSubject(subjectKeyCedarPrincipal, principal)
 	}
@@ -213,6 +218,18 @@ func isUnidentified(ctx context.Context) bool {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	return state.unidentified
+}
+
+// isPolicyDecided reports whether RecordPolicyDecision was called for the
+// request in ctx.
+func isPolicyDecided(ctx context.Context) bool {
+	state := stateFromContext(ctx)
+	if state == nil {
+		return false
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.policyDecided
 }
 
 // RecordActorFallback records, on every event of the request, that the
