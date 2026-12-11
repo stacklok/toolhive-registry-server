@@ -11,7 +11,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.metadata.annotations["toolhive.stacklok.dev/config-hash"]
-          value: 39be95f54141359b43cad41211210cd67d6581e30fe7a182e15a56515d3096b
+          value: 3fb22c89075f6f81b082815942537030fe67fae794ddaee186f7c2db16199e5
 
   - it: "TestConfigHash_FollowsGlobalPostgres: global.postgres.host db-a pins its own hash"
     set:
@@ -19,7 +19,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.metadata.annotations["toolhive.stacklok.dev/config-hash"]
-          value: 3268d52bebf18c0538b08cd91d31ec46199c1b29ac69e2843e3ca281959c4e2
+          value: 4e864cd16e2fb009cde14943e15a0a4f01ea1b0961c8e174a7f5e84084cef11
 
   - it: "TestConfigHash_FollowsGlobalPostgres: global.postgres.host db-b pins a hash unlike db-a's"
     set:
@@ -27,7 +27,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.metadata.annotations["toolhive.stacklok.dev/config-hash"]
-          value: e60cd93eee4a827dcbe8f45fe487f85541d306cc3cf0cd90c8f65928a15f651
+          value: dd716ad7d116aee954ed8366d4d2f342284310297dcbc16b58d527ea8c73496
 
   - it: "TestConfigHash_FollowsOverrides: a configOverrides change pins a hash unlike the default"
     set:
@@ -37,4 +37,14 @@ tests:
     asserts:
       - equal:
           path: spec.template.metadata.annotations["toolhive.stacklok.dev/config-hash"]
-          value: 56aa52e6ab75503cb1e9fdda5ae1fa881958952b5d025c0e6bcc553805c7d2a
+          value: cf4f93322c6bac52c99421d51890fdafaa3038043ecc009db4480d39206d7b8
+
+  - it: "TestConfigHash_FollowsOverrides: a configOverrides that turns audit off pins a hash unlike the default"
+    set:
+      configOverrides: |
+        audit:
+          enabled: false
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["toolhive.stacklok.dev/config-hash"]
+          value: bb892ba94b6dc037e17ba7edc962b643aeb56a4c5c02f40d10d88e238c65624

@@ -92,6 +92,17 @@ port externally too — there is no Ingress in this chart to preempt it. Set
 Kubernetes probes are unaffected, since kubelet reaches the container's port directly
 rather than through the Service.
 
+### Audit logging
+
+The chart turns audit logging on: when `config.audit` is absent, null, or has
+no `enabled` key, the rendered `config.yaml` carries `audit.enabled: true`, and
+the rest of the block is kept. Set `config.audit.enabled: false` to turn it off.
+The default applies after `configOverrides` is merged, so an override can set
+`audit.enabled` either way.
+
+The server writes no audit events while `config.auth.mode` is `anonymous`, the
+chart default, so a default install logs none until OAuth is configured.
+
 ### Config overrides
 
 `config` holds static values. `configOverrides` takes a template string that

@@ -144,6 +144,10 @@ initContainers: []
 # See [Configuration](https://github.com/stacklok/toolhive-registry-server/blob/main/docs/configuration.md).
 # Supply database passwords through Secret-backed environment variables in
 # `extraEnv`, a PostgreSQL password file, or dynamic authentication.
+# Audit logging is on unless `config.audit.enabled` is `false`: an absent or
+# null `audit` block, or one without `enabled`, renders `enabled: true`. With
+# `auth.mode: anonymous`, the default, the server writes no audit events. See
+# [Audit logging](#audit-logging).
 
 config:
   # Sources configuration - at least one source must be configured
@@ -288,7 +292,7 @@ config:
 #   #   metrics:
 #   #     enabled: true
 #
-#   # Audit logging configuration (optional)
+#   # Audit logging (on by default; set enabled: false to turn it off)
 #   # audit:
 #   #   enabled: true
 #   #   logFile: /var/log/toolhive/audit.log
