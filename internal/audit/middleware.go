@@ -2,7 +2,6 @@ package audit
 
 import (
 	"bytes"
-	"encoding/json"
 	"io"
 	"net/http"
 	"time"
@@ -10,18 +9,19 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/stacklok/toolhive-core/audit"
 
-	"github.com/stacklok/toolhive-registry-server/internal/auth"
 	"github.com/stacklok/toolhive-registry-server/internal/config"
 )
 
-// Middleware returns HTTP middleware that emits audit events for operations
-// on /v1/ endpoints. It must be installed after auth and role resolution
-// middleware so that JWT claims are available in the context.
+// Middleware returns HTTP middleware that records an audit event for each
+// request to an audited route. It must be installed after authentication, so
+// the request context carries the caller's audit.Actor. A request with no
+// actor is served and not recorded.
 //
-// When cfg is nil or disabled, the middleware is a no-op pass-through.
-func Middleware(cfg *config.AuditConfig, logger *Logger) func(http.Handler) http.Handler {
+// When cfg is nil or disabled, or rec is nil, the middleware is a no-op
+// pass-through.
+func Middleware(cfg *config.AuditConfig, rec *Recorder) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
-		if cfg == nil || !cfg.Enabled || logger == nil {
+		if cfg == nil || !cfg.Enabled || rec == nil {
 			return next
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -31,48 +31,34 @@ func Middleware(cfg *config.AuditConfig, logger *Logger) func(http.Handler) http
 			ctx := newRouteInfoCarrier(r.Context())
 			r = r.WithContext(ctx)
 
-			// Capture request body if configured.
 			var reqBody []byte
 			if cfg.IncludeRequestData && isMutating(r.Method) {
 				reqBody = captureRequestBody(r, cfg.GetMaxDataSize())
 			}
 
-			// Wrap the response writer to capture status and bytes.
 			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
-
-			// Serve the request so we can observe the outcome.
 			next.ServeHTTP(ww, r)
 
-			duration := time.Since(start)
-
-			// Read RouteInfo injected by the Audited* wrapper for this route.
-			// If nil, the route is not annotated — skip auditing.
+			// Routes without an Audited* wrapper are not audited.
 			info := RouteInfoFromContext(r.Context())
 			if info == nil {
 				return
 			}
-
-			// Resolve event type: upsert handlers choose based on HTTP status.
-			var eventType string
-			if info.OnCreate != "" {
-				if ww.Status() == http.StatusCreated {
-					eventType = info.OnCreate
-				} else {
-					eventType = info.OnUpdate
-				}
-			} else {
-				eventType = info.EventType
-			}
-			if eventType == "" {
+			eventType := info.eventType(ww.Status())
+			if eventType == "" || !isEventAllowed(eventType, cfg.EventTypes, cfg.ExcludeEventTypes) {
 				return
 			}
 
-			// Apply event type filtering.
-			if !isEventAllowed(eventType, cfg.EventTypes, cfg.ExcludeEventTypes) {
-				return
+			extra := map[string]any{
+				"duration_ms":    time.Since(start).Milliseconds(),
+				"response_bytes": ww.BytesWritten(),
 			}
-
-			emitEvent(r, ww.Status(), ww.BytesWritten(), duration, eventType, info.Target, reqBody, logger)
+			if info.MutationCommitted {
+				extra["mutation_committed"] = true
+			}
+			rec.logRequest(r, requestEvent{
+				eventType: eventType, status: ww.Status(), target: info.Target, payload: reqBody, extra: extra,
+			})
 		})
 	}
 }
@@ -149,60 +135,6 @@ func captureRequestBody(r *http.Request, maxSize int) []byte {
 	return buf
 }
 
-// emitEvent builds and logs an audit event.
-func emitEvent(
-	r *http.Request,
-	status int,
-	bytesWritten int,
-	duration time.Duration,
-	eventType string,
-	target map[string]string,
-	reqBody []byte,
-	logger *Logger,
-) {
-	source := SourceFromRequest(r)
-	outcome := OutcomeFromStatus(status)
-	subjects := subjectsFromRequest(r)
-
-	event := audit.NewAuditEvent(
-		eventType,
-		source,
-		outcome,
-		subjects,
-		ComponentRegistryAPI,
-	).WithTarget(target)
-
-	// Metadata: request ID, duration, response size.
-	extra := map[string]any{
-		"duration_ms":    duration.Milliseconds(),
-		"response_bytes": bytesWritten,
-	}
-	if info := RouteInfoFromContext(r.Context()); info != nil && info.MutationCommitted {
-		extra["mutation_committed"] = true
-	}
-	if reqID := RequestID(r.Context()); reqID != "" {
-		extra["request_id"] = reqID
-	}
-	event.Metadata.Extra = extra
-
-	// Attach request body data if captured.
-	if len(reqBody) > 0 {
-		if json.Valid(reqBody) {
-			raw := json.RawMessage(reqBody)
-			event = event.WithData(&raw)
-		} else {
-			// Safely escape non-JSON body content to prevent log injection.
-			escaped, marshalErr := json.Marshal(string(reqBody))
-			if marshalErr == nil {
-				raw := json.RawMessage(escaped)
-				event = event.WithData(&raw)
-			}
-		}
-	}
-
-	event.LogTo(r.Context(), logger.Slog(), audit.LevelAudit)
-}
-
 // emitAuthFailureEvent builds an audit event for a failed authentication attempt.
 func emitAuthFailureEvent(r *http.Request, logger *Logger) {
 	source := SourceFromRequest(r)
@@ -227,31 +159,4 @@ func emitAuthFailureEvent(r *http.Request, logger *Logger) {
 	}
 
 	event.LogTo(r.Context(), logger.Slog(), audit.LevelAudit)
-}
-
-// subjectsFromRequest extracts the authenticated subject from JWT claims for
-// audit event logging. Returns an "anonymous" marker when no claims are
-// present, or when claims lack a `sub`, preserving the existing audit shape.
-// Identity resolution itself (sub + display-name fallback) is delegated to
-// auth.IdentityFromClaims so the access logger and audit pipeline cannot drift.
-func subjectsFromRequest(r *http.Request) map[string]string {
-	claims := auth.ClaimsFromContext(r.Context())
-	if claims == nil {
-		return map[string]string{"identity": "anonymous"}
-	}
-
-	sub, user := auth.IdentityFromClaims(claims)
-	subjects := make(map[string]string, 4)
-	if sub != "" {
-		subjects["sub"] = sub
-	} else {
-		subjects["identity"] = "anonymous"
-	}
-	if user != "" {
-		subjects["user"] = user
-	}
-	if auth.IsSuperAdmin(r.Context()) {
-		subjects["role"] = "super_admin"
-	}
-	return subjects
 }

@@ -387,7 +387,8 @@ func TestLoggingMiddleware_UsesContextRequestID(t *testing.T) {
 
 	svc := mocks.NewMockRegistryService(gomock.NewController(t))
 	server, err := api.NewServer(svc, stubPages{},
-		api.WithMiddlewares(auditmw.RequestIDMiddleware, api.LoggingMiddleware, auditmw.Middleware(auditCfg, logger)))
+		api.WithMiddlewares(auditmw.RequestIDMiddleware, api.LoggingMiddleware, withAuditActor,
+			auditmw.Middleware(auditCfg, auditmw.NewRecorder(logger, nil))))
 	require.NoError(t, err)
 
 	rr := httptest.NewRecorder()

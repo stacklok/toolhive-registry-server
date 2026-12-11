@@ -45,6 +45,72 @@ increments the `stacklok.audit.write.failures` counter (see
 [Observability](observability.md#metrics-reference)); alert on it to detect
 lost audit events.
 
+## Events
+
+Every event is built by the toolhive-core event builder and passes its
+conformance checks (`audittest.Checker`). A request to an audited route writes
+one event after the response, with the route's event type, the outcome of the
+response, and the caller from `subjects`.
+
+### Event types
+
+The server writes these request event types. They keep the names they
+shipped with, so `eventTypes` and `excludeEventTypes` filters and SIEM rules
+keep matching:
+
+| Area | Event types |
+|------|-------------|
+| Consumer reads | `server.list`, `server.versions.list`, `server.version.read`, `skill.list`, `skill.read`, `skill.versions.list`, `skill.version.read`, `plugin.list`, `plugin.read`, `plugin.versions.list`, `plugin.version.read` |
+| Sources | `source.list`, `source.read`, `source.entries.list`, `source.create`, `source.update`, `source.delete` |
+| Registries | `registry.list`, `registry.read`, `registry.entries.list`, `registry.create`, `registry.update`, `registry.delete` |
+| Entries | `entry.publish`, `entry.delete`, `entry.claims.read`, `entry.claims.update` |
+| Caller | `user.info` |
+
+A `PUT` that creates a source or registry is a `*.create`, and one that
+changes an existing one a `*.update`. A failed `PUT` is a `*.create` when the
+resource did not exist before the call.
+
+### Subjects
+
+`subjects` describes the caller the request authenticated as:
+
+| Key | Value |
+|-----|-------|
+| `user_id` | The caller's stable id. |
+| `principal_kind` | `user` for a verified token. |
+| `issuer` | The token's `iss`. |
+| `user` | A display name: the token's `name`, `preferred_username` or `email`, the first one set. Informational; never match on it. |
+| `client_id` | The OAuth client the token was issued to: its `azp`, `cid` or `client_id`, the first one set. |
+
+A request with no verified caller writes no event: with `auth.mode:
+anonymous` no request is audited, and the server logs a warning at startup
+when audit is enabled in that mode.
+
+### Outcome and reason
+
+`outcome` is `success` for a 2xx response, `denied` for a 403, `failure` for
+any other 4xx, and `error` for a 5xx. A client error also has
+`metadata.extra.reason`: `invalid_request` (400, 422), `unauthenticated`
+(401), `forbidden` (403), `not_found` (404), `conflict` (409) or
+`rate_limited` (429).
+
+### Target
+
+`target.type` is the resource type (`source`, `registry`, `entry`, `server`,
+`skill`, `plugin`, `user`), `target.name` the resource name when the route has
+one, and `target.id` the names that locate the resource joined with `/`
+(registry, namespace, entry type, name, version), or the request path when
+there are none. The route's `method`, `path`, `resource_type`,
+`resource_name`, `registry_name`, `namespace`, `entry_type` and `version`
+keys are kept beside them.
+
+### Size
+
+Each audit line, its newline included, is at most 16 KiB. With
+`includeRequestData`, the request body is the first value cut when an event
+is too large: `data` then holds a JSON string of its leading bytes, and
+`metadata.extra.truncated` records the cut.
+
 ## Request IDs
 
 The server generates a UUID for every request on the public port and returns
@@ -75,12 +141,12 @@ client's claims in `source.extra`:
 
 ## Example
 
-A consumer read sent with `X-Request-Id: client-chosen` and a forwarded-for
-list (shortened here):
+A consumer read by a verified user, sent with `X-Request-Id: client-chosen`
+and a forwarded-for list:
 
 ```json
-{"time":"2026-12-11T17:11:38.744179+01:00","level":"AUDIT","msg":"audit_event","logger":"audit","audit_id":"f71bff45-2899-4bfd-b1ae-c8adbf4f40cd","type":"server.list","logged_at":"2026-12-11T16:11:38.744162Z","outcome":"success","component":"toolhive-registry-api","source":{"type":"network","value":"127.0.0.1:52030","extra":{"request_id":"client-chosen","user_agent":"curl/8.7.1","x_forwarded_for":"10.20.30.141, 10.20.30.142"}},"subjects":{"identity":"anonymous"},"target":{"method":"GET","path":"/registry/main/v0.1/servers","registry_name":"main","resource_type":"server"},"metadata":{"extra":{"duration_ms":17,"request_id":"c8aa8a5f-59f1-451f-af3d-09ed76ea955c","response_bytes":38}}}
+{"time":"2026-12-11T17:50:47.397626+01:00","level":"AUDIT","msg":"audit_event","logger":"audit","audit_id":"511955f0-0045-4dcb-8ed2-9ed03d4e828e","type":"server.list","logged_at":"2026-12-11T16:50:47.397386Z","outcome":"success","component":"toolhive-registry-api","source":{"type":"network","value":"127.0.0.1:52030","extra":{"request_id":"client-chosen","user_agent":"curl/8.7.1","x_forwarded_for":"10.20.30.141, 10.20.30.142"}},"subjects":{"issuer":"https://idp.example.com","principal_kind":"user","user_id":"alice"},"target":{"id":"main","method":"GET","path":"/registry/main/v0.1/servers","registry_name":"main","resource_type":"server","type":"server"},"metadata":{"extra":{"duration_ms":0,"request_id":"3c43004c-8105-47ab-8a07-f6065f3434e2","response_bytes":14,"schema_version":1}}}
 ```
 
 The response to that request carried
-`X-Request-ID: c8aa8a5f-59f1-451f-af3d-09ed76ea955c`.
+`X-Request-ID: 3c43004c-8105-47ab-8a07-f6065f3434e2`.

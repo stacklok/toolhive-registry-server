@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/stacklok/toolhive-registry-server/internal/api/common"
+	auditmw "github.com/stacklok/toolhive-registry-server/internal/audit"
 	"github.com/stacklok/toolhive-registry-server/internal/service"
 )
 
@@ -94,8 +95,9 @@ func (routes *Routes) upsertSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// If it already exists, try update
-	if errors.Is(err, service.ErrSourceAlreadyExists) {
+	existed := errors.Is(err, service.ErrSourceAlreadyExists)
+	auditmw.RecordUpsertExisted(r.Context(), existed)
+	if existed {
 		source, err = routes.service.UpdateSource(r.Context(), name, &req)
 		if err != nil {
 			writeSourceError(w, err)

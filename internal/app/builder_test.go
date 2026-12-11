@@ -1,9 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +18,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/stacklok/toolhive-registry-server/internal/app/storage/mocks"
+	auditmw "github.com/stacklok/toolhive-registry-server/internal/audit"
 	"github.com/stacklok/toolhive-registry-server/internal/config"
 	mocksvc "github.com/stacklok/toolhive-registry-server/internal/service/mocks"
 )
@@ -359,7 +364,7 @@ func TestBuildHTTPServer(t *testing.T) {
 			// Set auth middleware in config for tests
 			tt.config.authMiddleware = func(next http.Handler) http.Handler { return next }
 			tt.config.authInfoHandler = nil
-			server, err := buildHTTPServer(ctx, tt.config, mockSvc, emptyPages{}, nil)
+			server, err := buildHTTPServer(ctx, tt.config, mockSvc, emptyPages{}, nil, nil)
 
 			require.NoError(t, err)
 			require.NotNil(t, server)
@@ -427,7 +432,7 @@ func TestBuildHTTPServer_WithMeterProvider(t *testing.T) {
 				authMiddleware: func(next http.Handler) http.Handler { return next },
 			}
 
-			server, err := buildHTTPServer(ctx, cfg, mockSvc, emptyPages{}, nil)
+			server, err := buildHTTPServer(ctx, cfg, mockSvc, emptyPages{}, nil, nil)
 
 			require.NoError(t, err, tt.description)
 			require.NotNil(t, server)
@@ -495,7 +500,7 @@ func TestBuildHTTPServer_MetricsMiddlewareWithCustomMiddlewares(t *testing.T) {
 				authMiddleware: func(next http.Handler) http.Handler { return next },
 			}
 
-			server, err := buildHTTPServer(ctx, cfg, mockSvc, emptyPages{}, nil)
+			server, err := buildHTTPServer(ctx, cfg, mockSvc, emptyPages{}, nil, nil)
 
 			require.NoError(t, err, tt.description)
 			require.NotNil(t, server)
@@ -519,4 +524,37 @@ func TestSecurityHeadersInDefaultMiddleware(t *testing.T) {
 
 	assert.Equal(t, "nosniff", rr.Header().Get("X-Content-Type-Options"))
 	assert.Equal(t, "same-origin", rr.Header().Get("Cross-Origin-Resource-Policy"))
+}
+
+func TestBuilder_AnonymousModeAuditWarning(t *testing.T) {
+	t.Parallel()
+
+	const warning = "Audit logging is enabled, but auth.mode is anonymous: no audit events are written"
+	tests := []struct {
+		name         string
+		auth         func(t *testing.T) *config.AuthConfig
+		wantWarnings int
+	}{
+		{name: "anonymous mode warns once", wantWarnings: 1,
+			auth: func(*testing.T) *config.AuthConfig { return &config.AuthConfig{Mode: config.AuthModeAnonymous} }},
+		{name: "oauth mode does not warn",
+			auth: func(t *testing.T) *config.AuthConfig { t.Helper(); return newTestIssuer(t).authConfig() }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := catalogTestConfig(newTestDatabaseConfig(t))
+			cfg.Auth = tt.auth(t)
+			cfg.Audit = &config.AuditConfig{Enabled: true, LogFile: filepath.Join(t.TempDir(), "audit.log")}
+
+			var operator bytes.Buffer
+			logger, err := auditmw.NewLogger(slog.NewJSONHandler(&operator, nil), cfg.Audit, nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = logger.Close() })
+			newTestRegistryApp(t, WithConfig(cfg), WithReconcileOptions(fastReconcile), WithAuditLogger(logger))
+
+			assert.Equal(t, tt.wantWarnings, strings.Count(operator.String(), warning), operator.String())
+		})
+	}
 }

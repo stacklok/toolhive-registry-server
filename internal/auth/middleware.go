@@ -152,9 +152,7 @@ func (m *multiProviderMiddleware) Middleware(next http.Handler) http.Handler {
 		// chain runs, so it cannot otherwise reach claims attached below).
 		SetIdentity(r.Context(), sub, user)
 
-		// Store validated claims in request context for downstream authorization
-		ctx := ContextWithClaims(r.Context(), result.Claims)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r.WithContext(ContextWithVerifiedClaims(r.Context(), result.Claims)))
 	})
 }
 

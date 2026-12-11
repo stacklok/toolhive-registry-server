@@ -89,7 +89,7 @@ func withBearerSubjectAuth() RegistryAppOptions {
 					return
 				}
 				claims := jwt.MapClaims{"iss": cedarTestIssuer, "sub": sub}
-				next.ServeHTTP(w, r.WithContext(auth.ContextWithClaims(r.Context(), claims)))
+				next.ServeHTTP(w, r.WithContext(auth.ContextWithVerifiedClaims(r.Context(), claims)))
 			})
 		}
 		return nil
@@ -198,7 +198,7 @@ func TestNewRegistryApp_CedarModeAnonymousCatalog(t *testing.T) {
 		}
 	}
 	assert.Positive(t, admissions, "Cedar decisions are audited")
-	assert.Equal(t, 1, deniedReads, "the denied consumer read is audited with its own event type")
+	assert.Zero(t, deniedReads, "an anonymous read has no actor, so it has no request event")
 }
 
 func TestNewRegistryApp_CedarModeAdmin(t *testing.T) {

@@ -158,6 +158,7 @@ func NewRegistryApp(
 	if err != nil {
 		return nil, fmt.Errorf("failed to create audit logger: %w", err)
 	}
+	auditRecorder := buildAuditRecorder(cfg, auditLogger)
 
 	// Ensure cleanup happens on error
 	var cleanupNeeded = true
@@ -190,7 +191,7 @@ func NewRegistryApp(
 	}
 
 	// Build HTTP server
-	httpServer, err := buildHTTPServer(ctx, cfg, registryService, built.pages, auditLogger)
+	httpServer, err := buildHTTPServer(ctx, cfg, registryService, built.pages, auditLogger, auditRecorder)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build HTTP server: %w", err)
 	}
@@ -570,6 +571,7 @@ func buildHTTPServer(
 	svc service.RegistryService,
 	pages httpapi.ConsumerPages,
 	auditLogger *auditmw.Logger,
+	auditRecorder *auditmw.Recorder,
 ) (*http.Server, error) {
 	slog.Info("Initializing HTTP server")
 
@@ -615,7 +617,7 @@ func buildHTTPServer(
 	b.middlewares = append(b.middlewares, auditmw.AuthFailureMiddleware(auditCfg, auditLogger))
 
 	if b.config != nil && b.config.AuthorizationMode() == config.AuthorizationModeCedar {
-		return buildCedarHTTPServer(b, pages, auditCfg, auditLogger)
+		return buildCedarHTTPServer(b, pages, auditCfg, auditLogger, auditRecorder)
 	}
 
 	authMw := auth.WrapWithPublicPaths(b.authMiddleware, publicPaths)
@@ -636,9 +638,9 @@ func buildHTTPServer(
 	// (e.g., super-admin bypass in claim validation) can use IsSuperAdmin(ctx).
 	b.middlewares = append(b.middlewares, auth.ResolveRolesMiddleware(authzCfg))
 
-	// Add audit middleware after auth and roles are resolved so that JWT
-	// claims and roles are available for the audit event subjects.
-	b.middlewares = append(b.middlewares, auditmw.Middleware(auditCfg, auditLogger))
+	// The audit middleware runs after authentication, which stores the
+	// caller's audit Actor in the request context.
+	b.middlewares = append(b.middlewares, auditmw.Middleware(auditCfg, auditRecorder))
 	if auditCfg != nil && auditCfg.Enabled {
 		slog.Info("Audit logging middleware enabled")
 	}
@@ -673,11 +675,12 @@ func buildHTTPServer(
 // routers behind the Cedar authorizer. No roles are resolved.
 func buildCedarHTTPServer(
 	b *registryAppConfig, pages httpapi.ConsumerPages, auditCfg *config.AuditConfig, auditLogger *auditmw.Logger,
+	auditRecorder *auditmw.Recorder,
 ) (*http.Server, error) {
 	cfg := b.config
 	authMw := auth.WithAnonymousAdmission(auth.WrapWithPublicPaths(b.authMiddleware, []string{"/.well-known"}),
 		cfg.Auth.Mode, cfg.Authorization.AllowAnonymousCatalog)
-	b.middlewares = append(b.middlewares, authMw, auditmw.Middleware(auditCfg, auditLogger))
+	b.middlewares = append(b.middlewares, authMw, auditmw.Middleware(auditCfg, auditRecorder))
 
 	engine := b.policy
 	if engine == nil {
@@ -826,6 +829,19 @@ func buildAuditLogger(b *registryAppConfig) (logger, owned *auditmw.Logger, err 
 		return nil, nil, err
 	}
 	return owned, owned, nil
+}
+
+// buildAuditRecorder returns the recorder that builds the server's audit
+// events, or nil when audit is disabled. In anonymous mode, which verifies
+// no caller, it warns once that no audit events are written.
+func buildAuditRecorder(b *registryAppConfig, auditLogger *auditmw.Logger) *auditmw.Recorder {
+	if auditLogger == nil {
+		return nil
+	}
+	if b.config.Auth != nil && b.config.Auth.Mode == config.AuthModeAnonymous {
+		auditLogger.Slog().Warn("Audit logging is enabled, but auth.mode is anonymous: no audit events are written")
+	}
+	return auditmw.NewRecorder(auditLogger, b.meterProvider)
 }
 
 // securityHeadersMiddleware sets baseline security response headers on every request.

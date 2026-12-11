@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stacklok/toolhive-core/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,14 +17,15 @@ import (
 	"github.com/stacklok/toolhive-registry-server/internal/config"
 )
 
-// auditedApp runs the app over a fresh database with audit enabled, writing
-// audit lines to a file through a logger built as the serve command builds
-// it, over an operator handler that carries an added attribute. It returns
-// the running server and a function that closes the audit log and returns
-// its lines.
-func auditedApp(t *testing.T) (*httptest.Server, func() []map[string]any) {
+// auditedApp runs the app over a fresh database with audit enabled and OAuth
+// authentication by iss, writing audit lines to a file through a logger
+// built as the serve command builds it, over an operator handler that
+// carries an added attribute. It returns the running server and a function
+// that closes the audit log and returns its lines.
+func auditedApp(t *testing.T, iss *testIssuer) (*httptest.Server, func() []map[string]any) {
 	t.Helper()
 	cfg := catalogTestConfig(newTestDatabaseConfig(t))
+	cfg.Auth = iss.authConfig()
 	logFile := filepath.Join(t.TempDir(), "audit.log")
 	cfg.Audit = &config.AuditConfig{Enabled: true, LogFile: logFile}
 
@@ -57,14 +59,16 @@ func get(t *testing.T, srv *httptest.Server, path string, header http.Header) *h
 
 func TestAudit_LineEnvelope(t *testing.T) {
 	t.Parallel()
-	srv, auditLines := auditedApp(t)
+	iss := newTestIssuer(t)
+	srv, auditLines := auditedApp(t, iss)
+	token := iss.token(t, jwt.MapClaims{"sub": "alice"})
 
 	for _, path := range []string{
 		"/registry/main/v0.1/servers",
 		"/registry/main/v0.1/servers/io.example%2Fweather/versions",
 		"/registry/main/v0.1/x/dev.toolhive/skills",
 	} {
-		get(t, srv, path, nil)
+		get(t, srv, path, bearer(token))
 	}
 
 	lines := auditLines()
@@ -79,9 +83,12 @@ func TestAudit_LineEnvelope(t *testing.T) {
 
 func TestAudit_RequestIDIsServerGenerated(t *testing.T) {
 	t.Parallel()
-	srv, auditLines := auditedApp(t)
+	iss := newTestIssuer(t)
+	srv, auditLines := auditedApp(t, iss)
 
-	resp := get(t, srv, "/registry/main/v0.1/servers", http.Header{"X-Request-Id": {"client-chosen"}})
+	header := bearer(iss.token(t, jwt.MapClaims{"sub": "alice"}))
+	header.Set("X-Request-Id", "client-chosen")
+	resp := get(t, srv, "/registry/main/v0.1/servers", header)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	id := resp.Header.Get("X-Request-ID")
 	require.NotEmpty(t, id)

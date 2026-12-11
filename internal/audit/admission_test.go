@@ -102,7 +102,6 @@ func TestMiddleware_MutationCommittedExtra(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			var buf bytes.Buffer
-			logger := newTestLogger(&buf)
 
 			info := &RouteInfo{
 				EventType:         EventSourceCreate,
@@ -113,8 +112,8 @@ func TestMiddleware_MutationCommittedExtra(t *testing.T) {
 			inner := withRouteInfo(info, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}))
-			Middleware(enabledConfig(), logger)(inner).ServeHTTP(httptest.NewRecorder(),
-				httptest.NewRequest(http.MethodPut, "/v1/sources/s", nil))
+			Middleware(enabledConfig(), newTestRecorder(&buf))(inner).ServeHTTP(httptest.NewRecorder(),
+				asUser(httptest.NewRequest(http.MethodPut, "/v1/sources/s", nil), "user-1"))
 
 			var event map[string]any
 			require.NoError(t, json.Unmarshal(buf.Bytes(), &event), buf.String())

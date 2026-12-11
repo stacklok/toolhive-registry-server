@@ -141,7 +141,7 @@ func TestConsumerReadsAreAudited(t *testing.T) {
 
 	svc := mocks.NewMockRegistryService(gomock.NewController(t))
 	server, err := api.NewServer(svc, stubPages{err: persistence.ErrNotFound},
-		api.WithMiddlewares(auditmw.Middleware(&config.AuditConfig{Enabled: true}, logger)))
+		api.WithMiddlewares(withAuditActor, auditmw.Middleware(&config.AuditConfig{Enabled: true}, auditmw.NewRecorder(logger, nil))))
 	require.NoError(t, err)
 	for _, path := range []string{
 		"/registry/main/v0.1/servers",

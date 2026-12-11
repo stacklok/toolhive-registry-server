@@ -2,6 +2,7 @@ package audit
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -11,18 +12,40 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/stacklok/toolhive-core/audit"
+	"github.com/stacklok/toolhive-core/audit/audittest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
-	"github.com/stacklok/toolhive-registry-server/internal/auth"
 	"github.com/stacklok/toolhive-registry-server/internal/config"
 )
+
+// testIssuer is the token issuer of the test actors.
+const testIssuer = "https://idp.example.com"
 
 // newTestLogger creates a Logger that writes audit lines to the provided buffer.
 func newTestLogger(buf *bytes.Buffer) *Logger {
 	return &Logger{logger: newSlogLogger(slog.DiscardHandler, buf, true, nil)}
+}
+
+// newTestRecorder creates a Recorder that writes audit lines to buf.
+func newTestRecorder(buf *bytes.Buffer) *Recorder {
+	return NewRecorder(newTestLogger(buf), nil)
+}
+
+// asUser returns req as sent by a verified user with id userID.
+func asUser(req *http.Request, userID string, opts ...audit.ActorOption) *http.Request {
+	return req.WithContext(audit.ContextWithActor(req.Context(), audit.NewUserActor(userID, testIssuer, opts...)))
+}
+
+// decodeLine decodes the single audit line in buf.
+func decodeLine(t *testing.T, buf *bytes.Buffer) map[string]any {
+	t.Helper()
+	var event map[string]any
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &event), buf.String())
+	return event
 }
 
 // enabledConfig returns a minimal enabled AuditConfig for testing.
@@ -50,20 +73,20 @@ func TestMiddleware_Disabled(t *testing.T) {
 	})
 
 	tests := []struct {
-		name   string
-		cfg    *config.AuditConfig
-		logger *Logger
+		name string
+		cfg  *config.AuditConfig
+		rec  *Recorder
 	}{
-		{name: "nil config", cfg: nil, logger: newTestLogger(&bytes.Buffer{})},
-		{name: "disabled config", cfg: &config.AuditConfig{Enabled: false}, logger: newTestLogger(&bytes.Buffer{})},
-		{name: "nil logger", cfg: enabledConfig(), logger: nil},
+		{name: "nil config", cfg: nil, rec: newTestRecorder(&bytes.Buffer{})},
+		{name: "disabled config", cfg: &config.AuditConfig{Enabled: false}, rec: newTestRecorder(&bytes.Buffer{})},
+		{name: "nil recorder", cfg: enabledConfig(), rec: nil},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			handler := Middleware(tt.cfg, tt.logger)(inner)
+			handler := Middleware(tt.cfg, tt.rec)(inner)
 			req := httptest.NewRequest(http.MethodPut, "/v1/sources/test", nil)
 			rec := httptest.NewRecorder()
 
@@ -90,9 +113,9 @@ func TestMiddleware_SkipsUnannotatedPaths(t *testing.T) {
 			t.Parallel()
 
 			var buf bytes.Buffer
-			logger := newTestLogger(&buf)
+			auditRec := newTestRecorder(&buf)
 
-			handler := Middleware(enabledConfig(), logger)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			handler := Middleware(enabledConfig(), auditRec)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusOK)
 			}))
 
@@ -110,16 +133,16 @@ func TestMiddleware_EmitsAuditEvent(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name             string
-		method           string
-		path             string
-		innerStatus      int
-		routeInfo        *RouteInfo
-		claims           jwt.MapClaims
-		expectEventType  string
-		expectOutcome    string
-		expectSubjectSub string
-		expectAnonymous  bool
+		name            string
+		method          string
+		path            string
+		innerStatus     int
+		routeInfo       *RouteInfo
+		userID          string
+		expectEventType string
+		expectOutcome   string
+		expectReason    string
+		expectNoEvent   bool
 	}{
 		{
 			name:        "PUT source with 200 emits source.update",
@@ -131,10 +154,9 @@ func TestMiddleware_EmitsAuditEvent(t *testing.T) {
 				OnUpdate: EventSourceUpdate,
 				Target:   map[string]string{"method": http.MethodPut, "path": "/v1/sources/my-source", "resource_type": ResourceTypeSource, "resource_name": "my-source"},
 			},
-			claims:           jwt.MapClaims{"sub": "user-123"},
-			expectEventType:  EventSourceUpdate,
-			expectOutcome:    "success",
-			expectSubjectSub: "user-123",
+			userID:          "user-123",
+			expectEventType: EventSourceUpdate,
+			expectOutcome:   "success",
 		},
 		{
 			name:        "PUT source with 201 emits source.create",
@@ -146,10 +168,9 @@ func TestMiddleware_EmitsAuditEvent(t *testing.T) {
 				OnUpdate: EventSourceUpdate,
 				Target:   map[string]string{"method": http.MethodPut, "path": "/v1/sources/my-source", "resource_type": ResourceTypeSource, "resource_name": "my-source"},
 			},
-			claims:           jwt.MapClaims{"sub": "user-123"},
-			expectEventType:  EventSourceCreate,
-			expectOutcome:    "success",
-			expectSubjectSub: "user-123",
+			userID:          "user-123",
+			expectEventType: EventSourceCreate,
+			expectOutcome:   "success",
 		},
 		{
 			name:        "PUT registry with 201 emits registry.create",
@@ -161,10 +182,9 @@ func TestMiddleware_EmitsAuditEvent(t *testing.T) {
 				OnUpdate: EventRegistryUpdate,
 				Target:   map[string]string{"method": http.MethodPut, "path": "/v1/registries/my-reg", "resource_type": ResourceTypeRegistry, "resource_name": "my-reg"},
 			},
-			claims:           jwt.MapClaims{"sub": "user-456"},
-			expectEventType:  EventRegistryCreate,
-			expectOutcome:    "success",
-			expectSubjectSub: "user-456",
+			userID:          "user-456",
+			expectEventType: EventRegistryCreate,
+			expectOutcome:   "success",
 		},
 		{
 			name:        "DELETE source returns 403",
@@ -175,9 +195,10 @@ func TestMiddleware_EmitsAuditEvent(t *testing.T) {
 				EventType: EventSourceDelete,
 				Target:    map[string]string{"method": http.MethodDelete, "path": "/v1/sources/my-source", "resource_type": ResourceTypeSource, "resource_name": "my-source"},
 			},
-			claims:          jwt.MapClaims{"sub": "blocked-user"},
+			userID:          "blocked-user",
 			expectEventType: EventSourceDelete,
 			expectOutcome:   "denied",
+			expectReason:    "forbidden",
 		},
 		{
 			name:        "POST entry with server error",
@@ -188,7 +209,7 @@ func TestMiddleware_EmitsAuditEvent(t *testing.T) {
 				EventType: EventEntryPublish,
 				Target:    map[string]string{"method": http.MethodPost, "path": "/v1/entries", "resource_type": ResourceTypeEntry},
 			},
-			claims:          jwt.MapClaims{"sub": "user-456"},
+			userID:          "user-456",
 			expectEventType: EventEntryPublish,
 			expectOutcome:   "error",
 		},
@@ -201,12 +222,13 @@ func TestMiddleware_EmitsAuditEvent(t *testing.T) {
 				EventType: EventRegistryDelete,
 				Target:    map[string]string{"method": http.MethodDelete, "path": "/v1/registries/my-reg", "resource_type": ResourceTypeRegistry, "resource_name": "my-reg"},
 			},
-			claims:          jwt.MapClaims{"sub": "user-789"},
+			userID:          "user-789",
 			expectEventType: EventRegistryDelete,
 			expectOutcome:   "failure",
+			expectReason:    "not_found",
 		},
 		{
-			name:        "anonymous user",
+			name:        "request with no actor is not recorded",
 			method:      http.MethodPut,
 			path:        "/v1/sources/anon-source",
 			innerStatus: http.StatusOK,
@@ -215,10 +237,7 @@ func TestMiddleware_EmitsAuditEvent(t *testing.T) {
 				OnUpdate: EventSourceUpdate,
 				Target:   map[string]string{"method": http.MethodPut, "path": "/v1/sources/anon-source", "resource_type": ResourceTypeSource, "resource_name": "anon-source"},
 			},
-			claims:          nil,
-			expectEventType: EventSourceUpdate,
-			expectOutcome:   "success",
-			expectAnonymous: true,
+			expectNoEvent: true,
 		},
 		{
 			name:        "DELETE entry version",
@@ -229,7 +248,7 @@ func TestMiddleware_EmitsAuditEvent(t *testing.T) {
 				EventType: EventEntryDelete,
 				Target:    map[string]string{"method": http.MethodDelete, "path": "/v1/entries/tool/my-tool/versions/1.0.0", "resource_type": ResourceTypeEntry, "entry_type": "tool", "resource_name": "my-tool", "version": "1.0.0"},
 			},
-			claims:          jwt.MapClaims{"sub": "user-del"},
+			userID:          "user-del",
 			expectEventType: EventEntryDelete,
 			expectOutcome:   "success",
 		},
@@ -242,7 +261,7 @@ func TestMiddleware_EmitsAuditEvent(t *testing.T) {
 				EventType: EventEntryClaims,
 				Target:    map[string]string{"method": http.MethodPut, "path": "/v1/entries/tool/my-tool/claims", "resource_type": ResourceTypeEntry, "entry_type": "tool", "resource_name": "my-tool"},
 			},
-			claims:          jwt.MapClaims{"sub": "admin-1"},
+			userID:          "admin-1",
 			expectEventType: EventEntryClaims,
 			expectOutcome:   "success",
 		},
@@ -255,7 +274,7 @@ func TestMiddleware_EmitsAuditEvent(t *testing.T) {
 				EventType: EventSourceRead,
 				Target:    map[string]string{"method": http.MethodGet, "path": "/v1/sources/my-source", "resource_type": ResourceTypeSource, "resource_name": "my-source"},
 			},
-			claims:          jwt.MapClaims{"sub": "reader-1"},
+			userID:          "reader-1",
 			expectEventType: EventSourceRead,
 			expectOutcome:   "success",
 		},
@@ -266,35 +285,39 @@ func TestMiddleware_EmitsAuditEvent(t *testing.T) {
 			t.Parallel()
 
 			var buf bytes.Buffer
-			logger := newTestLogger(&buf)
+			auditRec := newTestRecorder(&buf)
 
 			inner := withRouteInfo(tt.routeInfo, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(tt.innerStatus)
 			}))
-			handler := Middleware(enabledConfig(), logger)(inner)
+			handler := Middleware(enabledConfig(), auditRec)(inner)
 
 			req := httptest.NewRequest(tt.method, tt.path, nil)
-			if tt.claims != nil {
-				ctx := auth.ContextWithClaims(req.Context(), tt.claims)
-				req = req.WithContext(ctx)
+			if tt.userID != "" {
+				req = asUser(req, tt.userID)
 			}
 
-			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, req)
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, req)
 
-			assert.Equal(t, tt.innerStatus, rec.Code)
-
-			logOutput := buf.String()
-			assert.Contains(t, logOutput, "audit_event")
-			assert.Contains(t, logOutput, tt.expectEventType)
-			assert.Contains(t, logOutput, tt.expectOutcome)
-			assert.Contains(t, logOutput, ComponentRegistryAPI)
-
-			if tt.expectAnonymous {
-				assert.Contains(t, logOutput, "anonymous")
+			assert.Equal(t, tt.innerStatus, recorder.Code)
+			if tt.expectNoEvent {
+				assert.Empty(t, buf.String())
+				return
 			}
-			if tt.expectSubjectSub != "" {
-				assert.Contains(t, logOutput, tt.expectSubjectSub)
+
+			event := decodeLine(t, &buf)
+			assert.Equal(t, "audit_event", event["msg"])
+			assert.Equal(t, tt.expectEventType, event["type"])
+			assert.Equal(t, tt.expectOutcome, event["outcome"])
+			assert.Equal(t, ComponentRegistryAPI, event["component"])
+			assert.Equal(t, map[string]any{"user_id": tt.userID, "principal_kind": "user", "issuer": testIssuer},
+				event["subjects"])
+			extra := event["metadata"].(map[string]any)["extra"].(map[string]any)
+			if tt.expectReason != "" {
+				assert.Equal(t, tt.expectReason, extra["reason"])
+			} else {
+				assert.NotContains(t, extra, "reason")
 			}
 		})
 	}
@@ -383,16 +406,15 @@ func TestMiddleware_EmitsResourceDetail(t *testing.T) {
 			t.Parallel()
 
 			var buf bytes.Buffer
-			logger := newTestLogger(&buf)
+			auditRec := newTestRecorder(&buf)
 
 			inner := withRouteInfo(tt.routeInfo, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(tt.innerStatus)
 			}))
-			handler := Middleware(enabledConfig(), logger)(inner)
+			handler := Middleware(enabledConfig(), auditRec)(inner)
 
 			req := httptest.NewRequest(tt.method, tt.path, nil)
-			ctx := auth.ContextWithClaims(req.Context(), jwt.MapClaims{"sub": "user"})
-			req = req.WithContext(ctx)
+			req = asUser(req, "user")
 
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
@@ -409,7 +431,7 @@ func TestMiddleware_EmitsMetadata(t *testing.T) {
 	t.Parallel()
 
 	var buf bytes.Buffer
-	logger := newTestLogger(&buf)
+	auditRec := newTestRecorder(&buf)
 
 	routeInfo := &RouteInfo{
 		OnCreate: EventSourceCreate,
@@ -420,11 +442,10 @@ func TestMiddleware_EmitsMetadata(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
-	handler := Middleware(enabledConfig(), logger)(inner)
+	handler := Middleware(enabledConfig(), auditRec)(inner)
 
 	req := httptest.NewRequest(http.MethodPut, "/v1/sources/test-src", nil)
-	ctx := auth.ContextWithClaims(req.Context(), jwt.MapClaims{"sub": "user"})
-	req = req.WithContext(ctx)
+	req = asUser(req, "user")
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -438,7 +459,7 @@ func TestMiddleware_IncludesRequestID(t *testing.T) {
 	t.Parallel()
 
 	var buf bytes.Buffer
-	logger := newTestLogger(&buf)
+	auditRec := newTestRecorder(&buf)
 
 	routeInfo := &RouteInfo{
 		OnCreate: EventSourceCreate,
@@ -448,11 +469,10 @@ func TestMiddleware_IncludesRequestID(t *testing.T) {
 	inner := withRouteInfo(routeInfo, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
-	handler := RequestIDMiddleware(Middleware(enabledConfig(), logger)(inner))
+	handler := RequestIDMiddleware(Middleware(enabledConfig(), auditRec)(inner))
 
 	req := httptest.NewRequest(http.MethodPut, "/v1/sources/test-src", nil)
-	ctx := auth.ContextWithClaims(req.Context(), jwt.MapClaims{"sub": "user"})
-	req = req.WithContext(ctx)
+	req = asUser(req, "user")
 	rec := httptest.NewRecorder()
 
 	handler.ServeHTTP(rec, req)
@@ -468,29 +488,31 @@ func TestMiddleware_RicherSubjects(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name       string
-		claims     jwt.MapClaims
-		expectUser string
+		name           string
+		opts           []audit.ActorOption
+		expectSubjects map[string]any
 	}{
 		{
-			name:       "name claim used as user",
-			claims:     jwt.MapClaims{"sub": "user-1", "name": "Alice Example"},
-			expectUser: "Alice Example",
+			name: "display name is the user",
+			opts: []audit.ActorOption{audit.WithActorDisplayName("Alice Example")},
+			expectSubjects: map[string]any{
+				"user_id": "user-1", "principal_kind": "user", "issuer": testIssuer, "user": "Alice Example",
+			},
 		},
 		{
-			name:       "preferred_username fallback",
-			claims:     jwt.MapClaims{"sub": "user-2", "preferred_username": "alice"},
-			expectUser: "alice",
+			name: "client id is recorded",
+			opts: []audit.ActorOption{audit.WithActorClientID("registry-cli")},
+			expectSubjects: map[string]any{
+				"user_id": "user-1", "principal_kind": "user", "issuer": testIssuer, "client_id": "registry-cli",
+			},
 		},
 		{
-			name:       "email fallback",
-			claims:     jwt.MapClaims{"sub": "user-3", "email": "alice@example.com"},
-			expectUser: "alice@example.com",
-		},
-		{
-			name:       "name takes precedence over preferred_username and email",
-			claims:     jwt.MapClaims{"sub": "user-4", "name": "Alice", "preferred_username": "alice", "email": "alice@example.com"},
-			expectUser: "Alice",
+			name: "display name and client id together",
+			opts: []audit.ActorOption{audit.WithActorDisplayName("Alice"), audit.WithActorClientID("registry-cli")},
+			expectSubjects: map[string]any{
+				"user_id": "user-1", "principal_kind": "user", "issuer": testIssuer,
+				"user": "Alice", "client_id": "registry-cli",
+			},
 		},
 	}
 
@@ -499,7 +521,7 @@ func TestMiddleware_RicherSubjects(t *testing.T) {
 			t.Parallel()
 
 			var buf bytes.Buffer
-			logger := newTestLogger(&buf)
+			auditRec := newTestRecorder(&buf)
 
 			routeInfo := &RouteInfo{
 				OnCreate: EventSourceCreate,
@@ -509,17 +531,12 @@ func TestMiddleware_RicherSubjects(t *testing.T) {
 			inner := withRouteInfo(routeInfo, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusOK)
 			}))
-			handler := Middleware(enabledConfig(), logger)(inner)
+			handler := Middleware(enabledConfig(), auditRec)(inner)
 
-			req := httptest.NewRequest(http.MethodPut, "/v1/sources/my-source", nil)
-			ctx := auth.ContextWithClaims(req.Context(), tt.claims)
-			req = req.WithContext(ctx)
+			req := asUser(httptest.NewRequest(http.MethodPut, "/v1/sources/my-source", nil), "user-1", tt.opts...)
+			handler.ServeHTTP(httptest.NewRecorder(), req)
 
-			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, req)
-
-			logOutput := buf.String()
-			assert.Contains(t, logOutput, tt.expectUser, "expected user display name in log output")
+			assert.Equal(t, tt.expectSubjects, decodeLine(t, &buf)["subjects"])
 		})
 	}
 }
@@ -531,7 +548,7 @@ func TestMiddleware_RequestBodyCapture(t *testing.T) {
 		t.Parallel()
 
 		var buf bytes.Buffer
-		logger := newTestLogger(&buf)
+		auditRec := newTestRecorder(&buf)
 
 		cfg := &config.AuditConfig{
 			Enabled:            true,
@@ -550,12 +567,11 @@ func TestMiddleware_RequestBodyCapture(t *testing.T) {
 			innerBody, _ = io.ReadAll(r.Body)
 			w.WriteHeader(http.StatusCreated)
 		}))
-		handler := Middleware(cfg, logger)(inner)
+		handler := Middleware(cfg, auditRec)(inner)
 
 		body := `{"name":"my-source","type":"git"}`
 		req := httptest.NewRequest(http.MethodPut, "/v1/sources/my-source", strings.NewReader(body))
-		ctx := auth.ContextWithClaims(req.Context(), jwt.MapClaims{"sub": "user"})
-		req = req.WithContext(ctx)
+		req = asUser(req, "user")
 
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -571,7 +587,7 @@ func TestMiddleware_RequestBodyCapture(t *testing.T) {
 		t.Parallel()
 
 		var buf bytes.Buffer
-		logger := newTestLogger(&buf)
+		auditRec := newTestRecorder(&buf)
 
 		cfg := &config.AuditConfig{
 			Enabled:            true,
@@ -585,11 +601,10 @@ func TestMiddleware_RequestBodyCapture(t *testing.T) {
 		inner := withRouteInfo(routeInfo, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 		}))
-		handler := Middleware(cfg, logger)(inner)
+		handler := Middleware(cfg, auditRec)(inner)
 
 		req := httptest.NewRequest(http.MethodGet, "/v1/sources/my-source", strings.NewReader(`{"ignored":true}`))
-		ctx := auth.ContextWithClaims(req.Context(), jwt.MapClaims{"sub": "user"})
-		req = req.WithContext(ctx)
+		req = asUser(req, "user")
 
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -604,7 +619,7 @@ func TestMiddleware_RequestBodyCapture(t *testing.T) {
 		t.Parallel()
 
 		var buf bytes.Buffer
-		logger := newTestLogger(&buf)
+		auditRec := newTestRecorder(&buf)
 
 		cfg := &config.AuditConfig{
 			Enabled:            true,
@@ -619,12 +634,11 @@ func TestMiddleware_RequestBodyCapture(t *testing.T) {
 		inner := withRouteInfo(routeInfo, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusCreated)
 		}))
-		handler := Middleware(cfg, logger)(inner)
+		handler := Middleware(cfg, auditRec)(inner)
 
 		body := `{"name":"secret","type":"git"}`
 		req := httptest.NewRequest(http.MethodPut, "/v1/sources/my-source", strings.NewReader(body))
-		ctx := auth.ContextWithClaims(req.Context(), jwt.MapClaims{"sub": "user"})
-		req = req.WithContext(ctx)
+		req = asUser(req, "user")
 
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -642,7 +656,7 @@ func TestMiddleware_EventTypeFiltering(t *testing.T) {
 		t.Parallel()
 
 		var buf bytes.Buffer
-		logger := newTestLogger(&buf)
+		auditRec := newTestRecorder(&buf)
 
 		cfg := &config.AuditConfig{
 			Enabled:    true,
@@ -658,11 +672,10 @@ func TestMiddleware_EventTypeFiltering(t *testing.T) {
 			// Returns 200, so event type resolves to source.update (not in whitelist).
 			w.WriteHeader(http.StatusOK)
 		}))
-		handler := Middleware(cfg, logger)(inner)
+		handler := Middleware(cfg, auditRec)(inner)
 
 		req := httptest.NewRequest(http.MethodPut, "/v1/sources/my-source", nil)
-		ctx := auth.ContextWithClaims(req.Context(), jwt.MapClaims{"sub": "user"})
-		req = req.WithContext(ctx)
+		req = asUser(req, "user")
 
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -673,7 +686,7 @@ func TestMiddleware_EventTypeFiltering(t *testing.T) {
 		t.Parallel()
 
 		var buf bytes.Buffer
-		logger := newTestLogger(&buf)
+		auditRec := newTestRecorder(&buf)
 
 		cfg := &config.AuditConfig{
 			Enabled:    true,
@@ -689,11 +702,10 @@ func TestMiddleware_EventTypeFiltering(t *testing.T) {
 			// Returns 201, so event type resolves to source.create (in whitelist).
 			w.WriteHeader(http.StatusCreated)
 		}))
-		handler := Middleware(cfg, logger)(inner)
+		handler := Middleware(cfg, auditRec)(inner)
 
 		req := httptest.NewRequest(http.MethodPut, "/v1/sources/my-source", nil)
-		ctx := auth.ContextWithClaims(req.Context(), jwt.MapClaims{"sub": "user"})
-		req = req.WithContext(ctx)
+		req = asUser(req, "user")
 
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -704,7 +716,7 @@ func TestMiddleware_EventTypeFiltering(t *testing.T) {
 		t.Parallel()
 
 		var buf bytes.Buffer
-		logger := newTestLogger(&buf)
+		auditRec := newTestRecorder(&buf)
 
 		cfg := &config.AuditConfig{
 			Enabled:           true,
@@ -719,11 +731,10 @@ func TestMiddleware_EventTypeFiltering(t *testing.T) {
 		inner := withRouteInfo(routeInfo, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 		}))
-		handler := Middleware(cfg, logger)(inner)
+		handler := Middleware(cfg, auditRec)(inner)
 
 		req := httptest.NewRequest(http.MethodPut, "/v1/sources/my-source", nil)
-		ctx := auth.ContextWithClaims(req.Context(), jwt.MapClaims{"sub": "user"})
-		req = req.WithContext(ctx)
+		req = asUser(req, "user")
 
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -734,7 +745,7 @@ func TestMiddleware_EventTypeFiltering(t *testing.T) {
 		t.Parallel()
 
 		var buf bytes.Buffer
-		logger := newTestLogger(&buf)
+		auditRec := newTestRecorder(&buf)
 
 		cfg := &config.AuditConfig{
 			Enabled:           true,
@@ -750,11 +761,10 @@ func TestMiddleware_EventTypeFiltering(t *testing.T) {
 		inner := withRouteInfo(routeInfo, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 		}))
-		handler := Middleware(cfg, logger)(inner)
+		handler := Middleware(cfg, auditRec)(inner)
 
 		req := httptest.NewRequest(http.MethodPut, "/v1/sources/my-source", nil)
-		ctx := auth.ContextWithClaims(req.Context(), jwt.MapClaims{"sub": "user"})
-		req = req.WithContext(ctx)
+		req = asUser(req, "user")
 
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -1033,57 +1043,40 @@ func TestCaptureRequestBody(t *testing.T) {
 	})
 }
 
-func TestSubjectsFromRequest(t *testing.T) {
+func TestMiddleware_SubjectsFromActor(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name            string
-		claims          jwt.MapClaims
-		roles           []auth.Role
-		expectSub       string
-		expectUser      string
-		expectAnonymous bool
-		expectSuperRole bool
+		name           string
+		actor          *audit.Actor
+		expectSubjects map[string]any
 	}{
 		{
-			name:            "no claims produces anonymous",
-			claims:          nil,
-			expectAnonymous: true,
+			name: "no actor writes no event",
 		},
 		{
-			name:      "claims with sub only",
-			claims:    jwt.MapClaims{"sub": "user-1"},
-			expectSub: "user-1",
+			name:           "user with an id only",
+			actor:          new(audit.NewUserActor("user-1", testIssuer)),
+			expectSubjects: map[string]any{"user_id": "user-1", "principal_kind": "user", "issuer": testIssuer},
 		},
 		{
-			name:            "claims without sub produces anonymous identity",
-			claims:          jwt.MapClaims{"aud": "my-api"},
-			expectAnonymous: true,
+			name:  "user with a display name",
+			actor: new(audit.NewUserActor("user-2", testIssuer, audit.WithActorDisplayName("Alice Example"))),
+			expectSubjects: map[string]any{
+				"user_id": "user-2", "principal_kind": "user", "issuer": testIssuer, "user": "Alice Example",
+			},
 		},
 		{
-			name:       "claims with name sets user field",
-			claims:     jwt.MapClaims{"sub": "user-2", "name": "Alice Example"},
-			expectSub:  "user-2",
-			expectUser: "Alice Example",
+			name: "service account",
+			actor: new(audit.NewServiceAccountActor("svc-1",
+				audit.WithActorIssuer(testIssuer), audit.WithActorClientID("ci"))),
+			expectSubjects: map[string]any{
+				"user_id": "svc-1", "principal_kind": "service_account", "issuer": testIssuer, "client_id": "ci",
+			},
 		},
 		{
-			name:       "claims with preferred_username sets user field",
-			claims:     jwt.MapClaims{"sub": "user-3", "preferred_username": "alice"},
-			expectSub:  "user-3",
-			expectUser: "alice",
-		},
-		{
-			name:       "claims with email sets user field",
-			claims:     jwt.MapClaims{"sub": "user-4", "email": "alice@example.com"},
-			expectSub:  "user-4",
-			expectUser: "alice@example.com",
-		},
-		{
-			name:            "super admin gets role in subjects",
-			claims:          jwt.MapClaims{"sub": "admin-1"},
-			roles:           []auth.Role{auth.RoleSuperAdmin},
-			expectSub:       "admin-1",
-			expectSuperRole: true,
+			name:  "invalid actor writes no event",
+			actor: new(audit.NewUserActor("", testIssuer)),
 		},
 	}
 
@@ -1091,31 +1084,22 @@ func TestSubjectsFromRequest(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			req := httptest.NewRequest(http.MethodGet, "/", nil)
-			ctx := req.Context()
-			if tt.claims != nil {
-				ctx = auth.ContextWithClaims(ctx, tt.claims)
-			}
-			if len(tt.roles) > 0 {
-				ctx = auth.ContextWithRoles(ctx, tt.roles)
-			}
-			req = req.WithContext(ctx)
+			var buf bytes.Buffer
+			info := &RouteInfo{EventType: EventSourceRead, Target: map[string]string{"method": http.MethodGet, "path": "/v1/sources/s"}}
+			handler := Middleware(enabledConfig(), newTestRecorder(&buf))(withRouteInfo(info,
+				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })))
 
-			subjects := subjectsFromRequest(req)
-			require.NotNil(t, subjects)
+			req := httptest.NewRequest(http.MethodGet, "/v1/sources/s", nil)
+			if tt.actor != nil {
+				req = req.WithContext(audit.ContextWithActor(req.Context(), *tt.actor))
+			}
+			handler.ServeHTTP(httptest.NewRecorder(), req)
 
-			if tt.expectAnonymous {
-				assert.Equal(t, "anonymous", subjects["identity"])
+			if tt.expectSubjects == nil {
+				assert.Empty(t, buf.String())
+				return
 			}
-			if tt.expectSub != "" {
-				assert.Equal(t, tt.expectSub, subjects["sub"])
-			}
-			if tt.expectUser != "" {
-				assert.Equal(t, tt.expectUser, subjects["user"])
-			}
-			if tt.expectSuperRole {
-				assert.Equal(t, "super_admin", subjects["role"])
-			}
+			assert.Equal(t, tt.expectSubjects, decodeLine(t, &buf)["subjects"])
 		})
 	}
 }
@@ -1124,11 +1108,11 @@ func TestMiddleware_UnannotatedRouteSkips(t *testing.T) {
 	t.Parallel()
 
 	var buf bytes.Buffer
-	logger := newTestLogger(&buf)
+	auditRec := newTestRecorder(&buf)
 
 	// Running through the middleware without any audited* wrapper means
 	// no RouteInfo is injected, so no audit event should be emitted.
-	handler := Middleware(enabledConfig(), logger)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	handler := Middleware(enabledConfig(), auditRec)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -1224,7 +1208,7 @@ func TestMiddleware_LogOutputIsValidJSON(t *testing.T) {
 	t.Parallel()
 
 	var buf bytes.Buffer
-	logger := newTestLogger(&buf)
+	auditRec := newTestRecorder(&buf)
 
 	routeInfo := &RouteInfo{
 		OnCreate: EventSourceCreate,
@@ -1234,11 +1218,10 @@ func TestMiddleware_LogOutputIsValidJSON(t *testing.T) {
 	inner := withRouteInfo(routeInfo, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
-	handler := Middleware(enabledConfig(), logger)(inner)
+	handler := Middleware(enabledConfig(), auditRec)(inner)
 
 	req := httptest.NewRequest(http.MethodPut, "/v1/sources/my-source", nil)
-	ctx := auth.ContextWithClaims(req.Context(), jwt.MapClaims{"sub": "user-1"})
-	req = req.WithContext(ctx)
+	req = asUser(req, "user-1")
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -1255,4 +1238,132 @@ func TestMiddleware_LogOutputIsValidJSON(t *testing.T) {
 		err := json.Unmarshal([]byte(line), &parsed)
 		assert.NoError(t, err, "log line should be valid JSON: %s", line)
 	}
+}
+
+func TestAuditMiddleware_FailedUpsertKeepsCreateType(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		existed     *bool
+		status      int
+		wantType    string
+		wantOutcome string
+		wantReason  string
+	}{
+		{name: "create that fails with 409 stays a create", existed: new(false), status: http.StatusConflict,
+			wantType: EventSourceCreate, wantOutcome: "failure", wantReason: "conflict"},
+		{name: "update that fails stays an update", existed: new(true), status: http.StatusBadRequest,
+			wantType: EventSourceUpdate, wantOutcome: "failure", wantReason: "invalid_request"},
+		{name: "201 is a create", status: http.StatusCreated, wantType: EventSourceCreate, wantOutcome: "success"},
+		{name: "200 is an update", existed: new(true), status: http.StatusOK,
+			wantType: EventSourceUpdate, wantOutcome: "success"},
+		{name: "failure the handler did not resolve is an update", status: http.StatusBadRequest,
+			wantType: EventSourceUpdate, wantOutcome: "failure", wantReason: "invalid_request"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var buf bytes.Buffer
+			info := &RouteInfo{
+				OnCreate: EventSourceCreate, OnUpdate: EventSourceUpdate,
+				Target: map[string]string{"method": http.MethodPut, "path": "/v1/sources/s", "resource_type": ResourceTypeSource, "resource_name": "s"},
+			}
+			inner := withRouteInfo(info, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.existed != nil {
+					RecordUpsertExisted(r.Context(), *tt.existed)
+				}
+				w.WriteHeader(tt.status)
+			}))
+			Middleware(enabledConfig(), newTestRecorder(&buf))(inner).ServeHTTP(httptest.NewRecorder(),
+				asUser(httptest.NewRequest(http.MethodPut, "/v1/sources/s", nil), "user-1"))
+
+			event := decodeLine(t, &buf)
+			assert.Equal(t, tt.wantType, event["type"])
+			assert.Equal(t, tt.wantOutcome, event["outcome"])
+			extra := event["metadata"].(map[string]any)["extra"].(map[string]any)
+			if tt.wantReason != "" {
+				assert.Equal(t, tt.wantReason, extra["reason"])
+			} else {
+				assert.NotContains(t, extra, "reason")
+			}
+		})
+	}
+}
+
+func TestAuditMiddleware_AnonymousReadNotAudited(t *testing.T) {
+	t.Parallel()
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+
+	var buf bytes.Buffer
+	auditRec := NewRecorder(newTestLogger(&buf), mp)
+	info := &RouteInfo{EventType: EventServerList, Target: map[string]string{
+		"method": http.MethodGet, "path": "/registry/main/v0.1/servers", "resource_type": ResourceTypeServer, "registry_name": "main",
+	}}
+	inner := withRouteInfo(info, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"servers":[]}`))
+	}))
+	rec := httptest.NewRecorder()
+	Middleware(enabledConfig(), auditRec)(inner).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/registry/main/v0.1/servers", nil))
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.JSONEq(t, `{"servers":[]}`, rec.Body.String(), "the read is served")
+	assert.Empty(t, buf.String(), "a request with no actor writes no audit line")
+	assert.Zero(t, counterTotal(t, reader, audit.EventErrorsMetricName), "a skipped request is not a builder error")
+}
+
+func TestAuditMiddleware_PayloadCutUnderLineLimit(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+	cfg := &config.AuditConfig{Enabled: true, IncludeRequestData: true, MaxDataSize: 1 << 20}
+	info := &RouteInfo{EventType: EventEntryPublish, Target: map[string]string{
+		"method": http.MethodPost, "path": "/v1/entries", "resource_type": ResourceTypeEntry,
+	}}
+	var served []byte
+	inner := withRouteInfo(info, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		served, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	body := `{"description":"` + strings.Repeat("x", 40000) + `"}`
+	req := asUser(httptest.NewRequest(http.MethodPost, "/v1/entries", strings.NewReader(body)), "user-1")
+	RequestIDMiddleware(Middleware(cfg, newTestRecorder(&buf))(inner)).ServeHTTP(httptest.NewRecorder(), req)
+
+	assert.Equal(t, body, string(served), "the handler reads the whole body")
+	assert.LessOrEqual(t, buf.Len(), audit.MaxLineBytes, "the line stays within the line limit")
+	event := decodeLine(t, &buf)
+	assert.Equal(t, EventEntryPublish, event["type"])
+	data, ok := event["data"].(string)
+	require.True(t, ok, "a cut payload is kept as a string of its leading bytes")
+	assert.True(t, strings.HasPrefix(body, data))
+	assert.Less(t, len(data), len(body))
+	extra := event["metadata"].(map[string]any)["extra"].(map[string]any)
+	assert.Contains(t, extra, "truncated", "the cut is recorded")
+	audittest.NewChecker(audittest.WithLegacyTypes(LegacyEventTypes()...)).AssertConforms(t, buf.Bytes())
+}
+
+// counterTotal returns the sum of every data point of the counter name.
+func counterTotal(t *testing.T, reader *sdkmetric.ManualReader, name string) int64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &rm))
+	var total int64
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != name {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			require.True(t, ok)
+			for _, dp := range sum.DataPoints {
+				total += dp.Value
+			}
+		}
+	}
+	return total
 }
