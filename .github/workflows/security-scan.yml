@@ -61,19 +61,24 @@ jobs:
           # from the build (toolhive migrated to github.com/moby/moby/{client,api},
           # toolhive#5420) — no suppression needed.
           #
-          # TEMPORARY: GO-2026-5037 / GO-2026-5038 / GO-2026-5039 are Go standard
-          # library advisories (crypto/x509, mime, net/textproto) fixed in Go 1.26.4.
-          # CI's `stable` Go currently resolves 1.26.3 because the actions/go-versions
-          # manifest has not published 1.26.4 yet. Ignore them only until `stable`
-          # picks up 1.26.4 and we have verified govulncheck is clean against it, then
-          # REMOVE these three entries.
-          #
           # GO-2026-5932 flags golang.org/x/crypto/openpgp as deprecated and unsafe.
           # It affects all versions with no fix available, and it is pulled in only as
           # a transitive dependency: govulncheck reports it at the module level with no
           # called symbol ("in modules you require, but your code doesn't appear to
           # call"). Suppress it until the dependency drops openpgp from our build.
-          IGNORED_VULNS="GO-2026-5037 GO-2026-5038 GO-2026-5039 GO-2026-5932"
+          #
+          # GO-2026-6810 (GHSA-mgcc-cww5-fp2q), GO-2026-6811 (GHSA-4w3g-jfj2-cw2q),
+          # GO-2026-6812 (GHSA-vvm8-gf78-28g4) and GO-2026-6813 (GHSA-6mp9-8xrw-74r4)
+          # affect github.com/go-jose/go-jose/v3 (v3.0.5), which has no patched
+          # release; the fixes are in go-jose/v4, which this module already uses.
+          # go-jose/v3 is pulled in only through github.com/stacklok/toolhive's
+          # authserver package, which depends on github.com/ory/fosite@v0.49.0. This
+          # server does not run that auth server: govulncheck reports the four at the
+          # package level with no called symbol ("in packages you import, but your
+          # code doesn't appear to call"). ToolHive suppresses the same four for its
+          # own reachable paths. Remove them once fosite moves to go-jose/v4 and
+          # go-jose/v3 leaves go.mod.
+          IGNORED_VULNS="GO-2026-5932 GO-2026-6810 GO-2026-6811 GO-2026-6812 GO-2026-6813"
 
           # Show the raw output for debugging
           echo "::group::govulncheck raw output"
