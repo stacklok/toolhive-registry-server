@@ -364,7 +364,7 @@ func TestBuildHTTPServer(t *testing.T) {
 			// Set auth middleware in config for tests
 			tt.config.authMiddleware = func(next http.Handler) http.Handler { return next }
 			tt.config.authInfoHandler = nil
-			server, err := buildHTTPServer(ctx, tt.config, mockSvc, emptyPages{}, nil, nil)
+			server, err := buildHTTPServer(ctx, tt.config, mockSvc, emptyPages{}, nil)
 
 			require.NoError(t, err)
 			require.NotNil(t, server)
@@ -432,7 +432,7 @@ func TestBuildHTTPServer_WithMeterProvider(t *testing.T) {
 				authMiddleware: func(next http.Handler) http.Handler { return next },
 			}
 
-			server, err := buildHTTPServer(ctx, cfg, mockSvc, emptyPages{}, nil, nil)
+			server, err := buildHTTPServer(ctx, cfg, mockSvc, emptyPages{}, nil)
 
 			require.NoError(t, err, tt.description)
 			require.NotNil(t, server)
@@ -500,7 +500,7 @@ func TestBuildHTTPServer_MetricsMiddlewareWithCustomMiddlewares(t *testing.T) {
 				authMiddleware: func(next http.Handler) http.Handler { return next },
 			}
 
-			server, err := buildHTTPServer(ctx, cfg, mockSvc, emptyPages{}, nil, nil)
+			server, err := buildHTTPServer(ctx, cfg, mockSvc, emptyPages{}, nil)
 
 			require.NoError(t, err, tt.description)
 			require.NotNil(t, server)

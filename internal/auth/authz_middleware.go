@@ -73,7 +73,7 @@ func RequireRole(role Role, authzCfg *config.AuthzConfig) func(http.Handler) htt
 
 			roles := RolesFromContext(r.Context())
 			if !HasRole(roles, role) {
-				auditmw.MarkAuthorizationRefusal(r.Context(), auditmw.ReasonForbidden, audit.Target{}, nil)
+				auditmw.MarkAuthorizationRefusal(r.Context(), auditmw.ReasonForbidden, audit.Target{})
 				common.WriteErrorResponse(w, "forbidden: insufficient permissions", http.StatusForbidden)
 				return
 			}

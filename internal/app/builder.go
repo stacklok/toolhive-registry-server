@@ -3,6 +3,7 @@ package app
 import (
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/stacklok/toolhive-core/audit"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
@@ -201,7 +203,7 @@ func NewRegistryApp(
 	}
 
 	// Build HTTP server
-	httpServer, err := buildHTTPServer(ctx, cfg, registryService, built.pages, auditLogger, auditRecorder)
+	httpServer, err := buildHTTPServer(ctx, cfg, registryService, built.pages, auditRecorder)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build HTTP server: %w", err)
 	}
@@ -578,7 +580,6 @@ func buildHTTPServer(
 	b *registryAppConfig,
 	svc service.RegistryService,
 	pages httpapi.ConsumerPages,
-	auditLogger *auditmw.Logger,
 	auditRecorder *auditmw.Recorder,
 ) (*http.Server, error) {
 	slog.Info("Initializing HTTP server")
@@ -624,7 +625,7 @@ func buildHTTPServer(
 	b.middlewares = append(b.middlewares, auditmw.RefusalMiddleware(auditCfg, auditRecorder))
 
 	if b.config != nil && b.config.AuthorizationMode() == config.AuthorizationModeCedar {
-		return buildCedarHTTPServer(b, pages, auditCfg, auditLogger, auditRecorder)
+		return buildCedarHTTPServer(b, pages, auditCfg, auditRecorder)
 	}
 
 	authMw := auth.WrapWithPublicPaths(b.authMiddleware, publicPaths)
@@ -681,8 +682,7 @@ func buildHTTPServer(
 // admission and authentication, the audit middleware, and the library's
 // routers behind the Cedar authorizer. No roles are resolved.
 func buildCedarHTTPServer(
-	b *registryAppConfig, pages httpapi.ConsumerPages, auditCfg *config.AuditConfig, auditLogger *auditmw.Logger,
-	auditRecorder *auditmw.Recorder,
+	b *registryAppConfig, pages httpapi.ConsumerPages, auditCfg *config.AuditConfig, auditRecorder *auditmw.Recorder,
 ) (*http.Server, error) {
 	cfg := b.config
 	authMw := auth.WithAnonymousAdmission(auth.WrapWithPublicPaths(b.authMiddleware, []string{"/.well-known"}),
@@ -702,8 +702,8 @@ func buildCedarHTTPServer(
 	opts := cedar.Options{
 		Identity: cedarIdentity, Mappings: cfg.Authorization.CedarMappings(), Challenge: auth.AnonymousChallenge(cfg.Auth),
 	}
-	if auditLogger != nil {
-		opts.OnDecision = admissionAudit(auditLogger)
+	if auditRecorder != nil {
+		opts.OnDecision = auditDecision
 	}
 	authorizer, err := cedar.NewAuthorizer(engine, opts)
 	if err != nil {
@@ -741,17 +741,28 @@ func cedarIdentity(r *http.Request) (cedar.Identity, bool) {
 	return cedar.Identity{Issuer: issuer, Subject: subject, Claims: map[string]any(jwt)}, true
 }
 
-// admissionAudit records each Cedar decision as an audit event.
-func admissionAudit(logger *auditmw.Logger) func(*http.Request, cedar.Decision) {
-	return func(r *http.Request, d cedar.Decision) {
-		decision := "deny"
-		switch {
-		case d.Err != nil:
-			decision = "error"
-		case d.Allowed:
-			decision = "allow"
-		}
-		logger.Admission(r.Context(), r, d.Principal, string(d.Action), d.Resource, d.Revision, decision)
+// auditDecision records a Cedar decision on the request's audit events. Every
+// event carries the policy revision, and a verified caller's events the
+// principal id Cedar evaluated. A deny is a refusal of the Cedar action and
+// resource: an authorization refusal for a verified caller, an
+// authentication refusal for an anonymous one. An allow adds no event of its
+// own, and an evaluation error leaves the request's event, whose 503 makes
+// its outcome error.
+func auditDecision(r *http.Request, d cedar.Decision) {
+	ctx := r.Context()
+	principal := d.Principal
+	if principal == cedar.AnonymousPrincipal {
+		principal = ""
+	}
+	auditmw.RecordPolicyDecision(ctx, principal, d.Revision)
+	target := audit.Target{Type: string(d.Action), ID: d.Resource}
+	switch {
+	case errors.Is(d.Err, cedar.ErrAuthenticationRequired):
+		auditmw.MarkAuthenticationRefusal(ctx, auditmw.ReasonMissingToken, target)
+	case errors.Is(d.Err, cedar.ErrInvalidIdentity):
+		auditmw.MarkAuthenticationRefusal(ctx, auditmw.ReasonInvalidToken, target)
+	case d.Err == nil && !d.Allowed:
+		auditmw.MarkAuthorizationRefusal(ctx, auditmw.ReasonPolicyDenied, target)
 	}
 }
 

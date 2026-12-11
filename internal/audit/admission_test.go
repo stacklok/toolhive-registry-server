@@ -34,54 +34,57 @@ func readAuditLines(t *testing.T, path string) []map[string]any {
 	return lines
 }
 
-func TestLogger_Admission(t *testing.T) {
+func TestRecordPolicyDecision(t *testing.T) {
 	t.Parallel()
 
+	const principal = `https://idp.example|alice`
 	tests := []struct {
-		name        string
-		decision    string
-		wantOutcome string
+		name          string
+		principal     string
+		refuse        bool
+		wantType      string
+		wantPrincipal any
 	}{
-		{name: "allow is success", decision: "allow", wantOutcome: audit.OutcomeSuccess},
-		{name: "deny is denied", decision: "deny", wantOutcome: audit.OutcomeDenied},
-		{name: "error is error", decision: "error", wantOutcome: audit.OutcomeError},
-		{name: "unknown decision fails closed as denied", decision: "maybe", wantOutcome: audit.OutcomeDenied},
+		{name: "allowed request event carries the decision", principal: principal,
+			wantType: EventSourceRead, wantPrincipal: principal},
+		{name: "refusal carries the decision", principal: principal, refuse: true,
+			wantType: EventRequestAuthorize, wantPrincipal: principal},
+		{name: "no principal records only the revision", wantType: EventSourceRead},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			logFile := filepath.Join(t.TempDir(), "audit.log")
-			logger, err := NewLogger(slog.DiscardHandler, &config.AuditConfig{Enabled: true, LogFile: logFile}, nil)
+			cfg := &config.AuditConfig{Enabled: true, LogFile: logFile}
+			logger, err := NewLogger(slog.DiscardHandler, cfg, nil)
 			require.NoError(t, err)
+			auditRec := NewRecorder(logger, nil)
 
-			req := httptest.NewRequest(http.MethodGet, "/registry/main/v0.1/servers", nil)
-			req.RemoteAddr = "192.0.2.10:4242"
-			req.Header.Set("User-Agent", "thv-test/1.0")
+			info := &RouteInfo{EventType: EventSourceRead, Target: map[string]string{"method": http.MethodGet, "path": "/v1/sources/s"}}
+			inner := withRouteInfo(info, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				RecordPolicyDecision(r.Context(), tt.principal, "sha256:abc")
+				if tt.refuse {
+					MarkAuthorizationRefusal(r.Context(), ReasonPolicyDenied,
+						audit.Target{Type: "sources.read", ID: `Registry::Instance::"catalog"`})
+					w.WriteHeader(http.StatusForbidden)
+				}
+			}))
+			req := asUser(httptest.NewRequest(http.MethodGet, "/v1/sources/s", nil), "alice")
 			req = req.WithContext(audit.ContextWithRequestID(req.Context(), "req-123"))
-			logger.Admission(req.Context(), req, `https://idp.example|alice`, "catalog.read",
-				`Registry::View::"main"`, "sha256:abc", tt.decision)
+			RefusalMiddleware(cfg, auditRec)(Middleware(cfg, auditRec)(inner)).ServeHTTP(httptest.NewRecorder(), req)
+			require.NoError(t, auditRec.Close())
 			require.NoError(t, logger.Close())
 
 			lines := readAuditLines(t, logFile)
 			require.Len(t, lines, 1)
 			event := lines[0]
-			assert.Equal(t, "AUDIT", event["level"])
-			assert.Equal(t, "authorization.admission", event["type"])
-			assert.Equal(t, tt.wantOutcome, event["outcome"])
-			assert.Equal(t, ComponentRegistryAPI, event["component"])
-			assert.Equal(t, map[string]any{"actor": `https://idp.example|alice`}, event["subjects"])
-			assert.Equal(t, map[string]any{"action": "catalog.read", "resource": `Registry::View::"main"`}, event["target"])
-			source, ok := event["source"].(map[string]any)
-			require.True(t, ok)
-			assert.Equal(t, audit.SourceTypeNetwork, source["type"])
-			assert.Equal(t, "192.0.2.10:4242", source["value"])
-			assert.Equal(t, map[string]any{"user_agent": "thv-test/1.0"}, source["extra"])
-			metadata, ok := event["metadata"].(map[string]any)
-			require.True(t, ok)
-			// The request ID joins this event to the request's own audit event.
-			assert.Equal(t, map[string]any{"decision": tt.decision, "policy_revision": "sha256:abc", "request_id": "req-123"},
-				metadata["extra"])
+			assert.Equal(t, tt.wantType, event["type"])
+			subjects := event["subjects"].(map[string]any)
+			assert.Equal(t, tt.wantPrincipal, subjects["cedar_principal"])
+			extra := event["metadata"].(map[string]any)["extra"].(map[string]any)
+			assert.Equal(t, "sha256:abc", extra["policy_revision"])
+			assert.Equal(t, "req-123", extra["request_id"])
 		})
 	}
 }

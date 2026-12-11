@@ -20,10 +20,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/stacklok/toolhive-registry-server/database/dbtest"
+	auditmw "github.com/stacklok/toolhive-registry-server/internal/audit"
 	"github.com/stacklok/toolhive-registry-server/internal/auth"
 	"github.com/stacklok/toolhive-registry-server/internal/config"
 	"github.com/stacklok/toolhive-registry-server/internal/db"
 	"github.com/stacklok/toolhive-registry-server/internal/sync/standalone"
+	"github.com/stacklok/toolhive-registry-server/pkg/registry/cedar"
 	"github.com/stacklok/toolhive-registry-server/pkg/registry/persistence"
 	"github.com/stacklok/toolhive-registry-server/pkg/registry/reconcile"
 )
@@ -183,23 +185,19 @@ func TestNewRegistryApp_CedarModeAnonymousCatalog(t *testing.T) {
 	app.cancelFunc()
 	app.closeAudit()
 	events := readJSONLines(t, auditLog)
-	var admissions, deniedReads int
+	var refused []any
 	for _, e := range events {
-		extra, _ := e["metadata"].(map[string]any)
-		switch e["type"] {
-		case "authorization.admission":
-			admissions++
-			fields, _ := extra["extra"].(map[string]any)
-			assert.Contains(t, fields["policy_revision"], "sha256:")
-		case "server.list":
-			if target, _ := e["target"].(map[string]any); target["registry_name"] == "secret" {
-				deniedReads++
-				assert.Equal(t, "denied", e["outcome"])
-			}
-		}
+		assert.Equal(t, auditmw.EventRequestAuthenticate, e["type"], "an allowed anonymous read writes no event")
+		assert.Equal(t, map[string]any{"principal_kind": "anonymous"}, e["subjects"])
+		extra := e["metadata"].(map[string]any)["extra"].(map[string]any)
+		assert.Equal(t, auditmw.ReasonPolicyDenied, extra["reason"])
+		assert.Contains(t, extra["policy_revision"], "sha256:")
+		refused = append(refused, e["target"])
 	}
-	assert.Positive(t, admissions, "Cedar decisions are audited")
-	assert.Zero(t, deniedReads, "an anonymous read has no actor, so it has no request event")
+	assert.ElementsMatch(t, []any{
+		map[string]any{"type": "catalog.read", "id": `Registry::View::"secret"`},
+		map[string]any{"type": "metadata.read", "id": `Registry::Instance::"catalog"`},
+	}, refused, "each anonymous deny is an authentication refusal of the Cedar action and resource")
 }
 
 func TestNewRegistryApp_CedarModeAdmin(t *testing.T) {
@@ -210,6 +208,8 @@ func TestNewRegistryApp_CedarModeAdmin(t *testing.T) {
 		Realm: "corp", ResourceURL: "https://registry.example.com"}}
 	cfg.Admin = &config.AdminConfig{Enabled: true}
 	cfg.WatchNamespace = "ns-b,ns-a"
+	auditLog := filepath.Join(t.TempDir(), "audit.log")
+	cfg.Audit = &config.AuditConfig{Enabled: true, LogFile: auditLog}
 	require.NoError(t, cfg.ValidateAuthorizationMode(), "the test config is a valid Cedar config")
 	operator := &rejectingOperator{}
 
@@ -241,6 +241,7 @@ func TestNewRegistryApp_CedarModeAdmin(t *testing.T) {
 
 	// Policy decides admin access.
 	{
+		assert.Equal(t, http.StatusForbidden, serveApp(app, http.MethodGet, "/v1/sources", "alice", "").Code)
 		assert.Equal(t, http.StatusForbidden, serveApp(app, http.MethodGet, "/v1/sources", "alice", "").Code)
 		assert.Equal(t, http.StatusOK, serveApp(app, http.MethodGet, "/v1/sources", "admin", "").Code)
 		assert.Equal(t, http.StatusForbidden, serveApp(app, http.MethodGet, "/v1/registries", "admin", "").Code,
@@ -281,6 +282,54 @@ func TestNewRegistryApp_CedarModeAdmin(t *testing.T) {
 			rec = serveApp(app, http.MethodGet, "/v1/sources/"+name, "admin", "")
 			assert.Equal(t, http.StatusNotFound, rec.Code, "%s was not created", name)
 		}
+	}
+
+	// A deny is one refusal for the user, action and resource; an allow adds
+	// no event of its own.
+	{
+		app.closeAudit()
+		events := readJSONLines(t, auditLog)
+		var refusals, summaries []map[string]any
+		for _, e := range events {
+			assert.NotEqual(t, "authorization.admission", e["type"])
+			subjects := e["subjects"].(map[string]any)
+			extra := e["metadata"].(map[string]any)["extra"].(map[string]any)
+			_, summary := extra["suppressed"]
+			// The bad token is refused by authentication, before Cedar decides.
+			if !summary && extra["reason"] != "unauthenticated" {
+				assert.Contains(t, extra["policy_revision"], "sha256:", "every event Cedar decided carries the policy revision")
+			}
+			if e["type"] != auditmw.EventRequestAuthorize || subjects["user_id"] != "alice" {
+				continue
+			}
+			if summary {
+				summaries = append(summaries, e)
+			} else {
+				refusals = append(refusals, e)
+			}
+		}
+		require.Len(t, refusals, 1, "alice's two denies write one refusal")
+		refusal := refusals[0]
+		assert.Equal(t, "denied", refusal["outcome"])
+		assert.Equal(t, map[string]any{
+			"user_id": "alice", "principal_kind": "user", "issuer": cedarTestIssuer,
+			"cedar_principal": cedar.PrincipalID(cedarTestIssuer, "alice"),
+		}, refusal["subjects"])
+		assert.Equal(t, map[string]any{"type": "sources.read", "id": `Registry::Instance::"catalog"`}, refusal["target"])
+		extra := refusal["metadata"].(map[string]any)["extra"].(map[string]any)
+		assert.Equal(t, auditmw.ReasonPolicyDenied, extra["reason"])
+		require.Len(t, summaries, 1)
+		assert.EqualValues(t, 1, summaries[0]["metadata"].(map[string]any)["extra"].(map[string]any)["suppressed"])
+
+		var allowed int
+		for _, e := range events {
+			if e["type"] == "source.list" && e["subjects"].(map[string]any)["user_id"] == "admin" {
+				allowed++
+				assert.Equal(t, "success", e["outcome"])
+				assert.Equal(t, cedar.PrincipalID(cedarTestIssuer, "admin"), e["subjects"].(map[string]any)["cedar_principal"])
+			}
+		}
+		assert.Equal(t, 1, allowed, "the allowed request has its own event and nothing else")
 	}
 }
 

@@ -76,7 +76,7 @@ func TestAuditConformance_EveryEventType(t *testing.T) {
 		mux.Handle("/"+eventType, auditmw.Audited(eventType, auditmw.ResourceTypeSource, "", statusHandler(http.StatusOK)))
 	}
 	mux.HandleFunc("/forbidden", func(w http.ResponseWriter, r *http.Request) {
-		auditmw.MarkAuthorizationRefusal(r.Context(), auditmw.ReasonForbidden, audit.Target{}, nil)
+		auditmw.MarkAuthorizationRefusal(r.Context(), auditmw.ReasonForbidden, audit.Target{})
 		w.WriteHeader(http.StatusForbidden)
 	})
 	handler, output := auditServer(t, mux)

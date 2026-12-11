@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"sync"
 
@@ -27,6 +28,18 @@ const (
 	ReasonInvalidToken = "invalid_token"
 	// ReasonForbidden is a caller without the role a route requires.
 	ReasonForbidden = reasonForbidden
+	// ReasonPolicyDenied is a caller the authorization policy denied.
+	ReasonPolicyDenied = "policy_denied"
+)
+
+// Keys the server adds to its events.
+const (
+	// subjectKeyCedarPrincipal is the opaque principal id the Cedar policy
+	// evaluated for the caller.
+	subjectKeyCedarPrincipal = "cedar_principal"
+	// extraKeyPolicyRevision is the revision of the Cedar policy that
+	// decided the request.
+	extraKeyPolicyRevision = "policy_revision"
 )
 
 // refusal is a request the server refused before it ran, marked where it was
@@ -36,7 +49,6 @@ type refusal struct {
 	reason    string
 	actor     audit.Actor
 	target    audit.Target
-	extra     map[string]any
 }
 
 // requestState is the audit state of one request. The outermost audit
@@ -46,6 +58,10 @@ type requestState struct {
 	mu       sync.Mutex
 	refusal  *refusal
 	recorded bool
+	// subjects are the keys the subject enricher adds to the request's
+	// events, and extra the keys added to their metadata.extra.
+	subjects map[string]string
+	extra    map[string]any
 }
 
 type requestStateKey struct{}
@@ -86,6 +102,31 @@ func (s *requestState) takeRefusal() (refusal, bool) {
 	return *s.refusal, true
 }
 
+func (s *requestState) setSubject(key, value string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.subjects == nil {
+		s.subjects = make(map[string]string, 2)
+	}
+	s.subjects[key] = value
+}
+
+func (s *requestState) setExtra(key string, value any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.extra == nil {
+		s.extra = make(map[string]any, 1)
+	}
+	s.extra[key] = value
+}
+
+// annotations returns copies of the keys recorded for the request's events.
+func (s *requestState) annotations() (subjects map[string]string, extra map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.subjects), maps.Clone(s.extra)
+}
+
 // setRecorded marks that an audit middleware recorded the request.
 func (s *requestState) setRecorded() {
 	s.mu.Lock()
@@ -113,10 +154,9 @@ func MarkAuthenticationRefusal(ctx context.Context, reason string, target audit.
 }
 
 // MarkAuthorizationRefusal marks the request as refused by an authorization
-// check of the caller in ctx, for reason. extra is added to the event's
-// metadata.extra. A request with no verified caller is an authentication
-// refusal instead. It is a no-op when audit is off.
-func MarkAuthorizationRefusal(ctx context.Context, reason string, target audit.Target, extra map[string]any) {
+// check of the caller in ctx, for reason. A request with no verified caller
+// is an authentication refusal instead. It is a no-op when audit is off.
+func MarkAuthorizationRefusal(ctx context.Context, reason string, target audit.Target) {
 	state := stateFromContext(ctx)
 	if state == nil {
 		return
@@ -126,7 +166,44 @@ func MarkAuthorizationRefusal(ctx context.Context, reason string, target audit.T
 		MarkAuthenticationRefusal(ctx, reason, target)
 		return
 	}
-	state.mark(refusal{eventType: EventRequestAuthorize, reason: reason, actor: actor, target: target, extra: extra})
+	state.mark(refusal{eventType: EventRequestAuthorize, reason: reason, actor: actor, target: target})
+}
+
+// RecordPolicyDecision records, on every event of the request, the revision
+// of the Cedar policy that decided it, in metadata.extra.policy_revision, and
+// the opaque principal id the policy evaluated for a verified caller, in
+// subjects.cedar_principal. An empty principal records no principal. It is a
+// no-op when audit is off.
+func RecordPolicyDecision(ctx context.Context, principal, revision string) {
+	state := stateFromContext(ctx)
+	if state == nil {
+		return
+	}
+	state.setExtra(extraKeyPolicyRevision, revision)
+	if principal != "" {
+		state.setSubject(subjectKeyCedarPrincipal, principal)
+	}
+}
+
+// requestSubjects is the recorder's subject enricher: the subject keys
+// recorded for the request.
+func requestSubjects(ctx context.Context) map[string]string {
+	state := stateFromContext(ctx)
+	if state == nil {
+		return nil
+	}
+	subjects, _ := state.annotations()
+	return subjects
+}
+
+// requestExtra returns the metadata.extra keys recorded for the request.
+func requestExtra(ctx context.Context) map[string]any {
+	state := stateFromContext(ctx)
+	if state == nil {
+		return nil
+	}
+	_, extra := state.annotations()
+	return extra
 }
 
 // endpointTarget is the target of a refusal no route resolved: the request's

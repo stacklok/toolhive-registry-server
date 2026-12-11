@@ -206,11 +206,27 @@ Health, readiness, version and metrics stay on the internal port.
 
 ## Audit
 
-With audit logging enabled, every Cedar decision is recorded as an
-`authorization.admission` event with the principal ID, action, resource, decision
-(`allow`, `deny` or `error`), the policy revision (`sha256:` of the policy) and the request ID,
-which joins it to the request's own event.
-The event never contains tokens, claims or policy text. Each request is also
-audited with its usual event type (`server.list`, `source.create`, …), including
-refused ones. `audit.includeRequestData` captures request bodies even for refused
-requests; leave it off unless that is acceptable for your audit sink.
+With audit logging enabled (see [Audit logging](audit.md)), a Cedar decision
+is recorded on the request's own events, not as a separate event:
+
+- An allow writes no event of its own. The request's event (`server.list`,
+  `source.create`, …) carries the policy revision in
+  `metadata.extra.policy_revision` (`sha256:` of the policy).
+- A deny of a verified caller is a `registry.request.authorize` refusal with
+  reason `policy_denied`, the caller's `subjects`, and the Cedar action and
+  resource as its target: `target.type` is the action (for example
+  `sources.write`) and `target.id` the resource (for example
+  `Registry::Instance::"catalog"`). The first deny for a caller, action and
+  resource in a minute is written; a summary counts the rest.
+- A deny of an anonymous caller is a `registry.request.authenticate`
+  refusal with reason `policy_denied`, and an anonymous caller on an action
+  that needs authentication one with reason `missing_token`. Anonymous
+  refusals share the budget of 100 lines a minute.
+- An evaluation error is the request's event, with outcome `error`.
+
+Every event of a verified caller carries `subjects.cedar_principal`, the
+opaque principal id the policy evaluated, so an event can be joined to the
+decision. The events never contain tokens, claims or policy text. An allowed
+anonymous request, such as an anonymous catalog read, writes no event.
+`audit.includeRequestData` captures request bodies of allowed requests;
+leave it off unless that is acceptable for your audit sink.

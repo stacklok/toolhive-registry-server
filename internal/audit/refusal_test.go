@@ -31,7 +31,7 @@ func refusalChain(auditRec *Recorder) http.Handler {
 		})
 	}
 	forbid := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		MarkAuthorizationRefusal(r.Context(), ReasonForbidden, audit.Target{}, nil)
+		MarkAuthorizationRefusal(r.Context(), ReasonForbidden, audit.Target{})
 		w.WriteHeader(http.StatusForbidden)
 	})
 	cfg := enabledConfig()

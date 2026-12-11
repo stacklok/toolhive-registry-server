@@ -30,7 +30,8 @@ type Recorder struct {
 // refuses and refusals are counted on mp.
 func NewRecorder(logger *Logger, mp metric.MeterProvider) *Recorder {
 	return &Recorder{
-		builder: audit.NewEventBuilder(ComponentRegistryAPI, audit.WithBuilderMeterProvider(mp)),
+		builder: audit.NewEventBuilder(ComponentRegistryAPI,
+			audit.WithBuilderMeterProvider(mp), audit.WithSubjectEnricher(requestSubjects)),
 		limiter: audit.NewRefusalLimiter(logger.Slog(), ComponentRegistryAPI, audit.WithRefusalMeterProvider(mp)),
 		logger:  logger.Slog(),
 	}
@@ -58,7 +59,9 @@ func (rec *Recorder) logRequest(r *http.Request, e requestEvent) {
 	if _, ok := audit.ActorFromContext(ctx); !ok {
 		return
 	}
-	opts := []audit.EventOption{audit.WithSource(SourceFromRequest(r)), audit.WithExtra(e.extra)}
+	opts := []audit.EventOption{
+		audit.WithSource(SourceFromRequest(r)), audit.WithExtra(e.extra), audit.WithExtra(requestExtra(ctx)),
+	}
 	if reason := reasonFromStatus(e.status); reason != "" {
 		opts = append(opts, audit.WithReason(reason))
 	}
@@ -79,9 +82,8 @@ func (rec *Recorder) logRefusal(r *http.Request, ref refusal) {
 	if ref.target.Type == "" {
 		ref.target = endpointTarget(r)
 	}
-	opts := []audit.EventOption{audit.WithActor(ref.actor), audit.WithReason(ref.reason)}
-	if len(ref.extra) > 0 {
-		opts = append(opts, audit.WithExtra(ref.extra))
+	opts := []audit.EventOption{
+		audit.WithActor(ref.actor), audit.WithReason(ref.reason), audit.WithExtra(requestExtra(ctx)),
 	}
 	events, err := rec.builder.NewRefusal(ctx, ref.eventType, ref.target, opts...)
 	if err != nil {

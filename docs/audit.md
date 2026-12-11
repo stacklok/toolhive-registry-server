@@ -79,10 +79,14 @@ of its request event:
 | Event type | When | `subjects` | `metadata.extra.reason` |
 |------------|------|------------|-------------------------|
 | `registry.request.authenticate` | Authentication refused the request (401). | `principal_kind: anonymous`, no `user_id`. | `missing_token` (no bearer token), `invalid_token` (malformed or failed validation), or `unauthenticated`. |
+| `registry.request.authenticate` | Cedar mode: the policy denied an anonymous caller, or an anonymous caller called an action that needs authentication. | `principal_kind: anonymous`. | `policy_denied`, `missing_token` |
 | `registry.request.authorize` | A role check refused a verified caller (403). | The caller. | `forbidden` |
+| `registry.request.authorize` | Cedar mode: the policy denied a verified caller (403). | The caller. | `policy_denied` |
 
 A refusal's outcome is `denied`, its `target` is the request's `method` and
-`path` (type `endpoint`, id `<METHOD> <path>`), and its `source` is the
+`path` (type `endpoint`, id `<METHOD> <path>`), or in Cedar mode the Cedar
+action and resource (see [Cedar authorization](authorization-cedar.md#audit)),
+and its `source` is the
 server's own host (type `local`): a refusal never records the client's
 address or claims, since behind a proxy they would not tell callers apart.
 `metadata.extra.request_id` joins it to the access log, which holds them.
@@ -117,6 +121,10 @@ reach, is not a refusal: it is the request's own event, with outcome
 | `issuer` | The token's `iss`. |
 | `user` | A display name: the token's `name`, `preferred_username` or `email`, the first one set. Informational; never match on it. |
 | `client_id` | The OAuth client the token was issued to: its `azp`, `cid` or `client_id`, the first one set. |
+| `cedar_principal` | Cedar mode only: the opaque principal id the policy evaluated for the caller. |
+
+In Cedar mode every event the policy decided also carries
+`metadata.extra.policy_revision`.
 
 A request with no verified caller writes no event: with `auth.mode:
 anonymous` no request is audited, and the server logs a warning at startup
