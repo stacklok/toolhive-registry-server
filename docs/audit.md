@@ -68,8 +68,9 @@ keep matching:
 | Caller | `user.info` |
 
 A `PUT` that creates a source or registry is a `*.create`, and one that
-changes an existing one a `*.update`. A failed `PUT` is a `*.create` when the
-resource did not exist before the call.
+changes an existing one a `*.update`. A failed `PUT` is a `*.update` only when
+the server found the resource before the request failed; any other failed
+`PUT`, including one whose body could not be decoded, is a `*.create`.
 
 ### Refusals
 

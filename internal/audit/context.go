@@ -15,9 +15,11 @@ type RouteInfo struct {
 	// EventType is the resolved event type for non-upsert routes.
 	EventType string
 	// OnCreate / OnUpdate are set for PUT upsert routes. A 201 is a create
-	// and any other success an update. A failure is an update when the
-	// resource existed before the call and a create when it did not; when the
-	// handler did not record which (see RecordUpsertExisted), it is an update.
+	// and any other success an update. A failure is an update only when the
+	// handler recorded that the resource existed before the call (see
+	// RecordUpsertExisted); otherwise, including when the request failed
+	// before the handler could tell, such as on a malformed body, it is a
+	// create.
 	OnCreate string
 	OnUpdate string
 	// Existed records whether an upsert's resource existed before the call;
@@ -40,10 +42,10 @@ func (info *RouteInfo) eventType(status int) string {
 		return info.OnCreate
 	case status < http.StatusBadRequest:
 		return info.OnUpdate
-	case info.Existed != nil && !*info.Existed:
-		return info.OnCreate
-	default:
+	case info.Existed != nil && *info.Existed:
 		return info.OnUpdate
+	default:
+		return info.OnCreate
 	}
 }
 

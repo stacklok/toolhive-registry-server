@@ -1278,8 +1278,8 @@ func TestAuditMiddleware_FailedUpsertKeepsCreateType(t *testing.T) {
 		{name: "201 is a create", status: http.StatusCreated, wantType: EventSourceCreate, wantOutcome: "success"},
 		{name: "200 is an update", existed: new(true), status: http.StatusOK,
 			wantType: EventSourceUpdate, wantOutcome: "success"},
-		{name: "failure the handler did not resolve is an update", status: http.StatusBadRequest,
-			wantType: EventSourceUpdate, wantOutcome: "failure", wantReason: "invalid_request"},
+		{name: "failure the handler did not resolve is a create", status: http.StatusBadRequest,
+			wantType: EventSourceCreate, wantOutcome: "failure", wantReason: "invalid_request"},
 	}
 
 	for _, tt := range tests {

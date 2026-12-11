@@ -270,6 +270,12 @@ func TestNewRegistryApp_CedarModeAdmin(t *testing.T) {
 		assert.Greater(t, operator.preflights.Load(), before, "update runs the operator preflight")
 	}
 
+	// A body the library cannot decode is rejected before the backend runs.
+	{
+		rec := serveApp(app, http.MethodPut, "/v1/sources/k8s-malformed", "admin", `{"kubernetes":`)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	}
+
 	// Scope and preflight errors reject the write.
 	{
 		rec := serveApp(app, http.MethodPut, "/v1/sources/k8s-empty", "admin", `{"kubernetes":{"Namespaces":[" "]}}`)
@@ -321,10 +327,12 @@ func TestNewRegistryApp_CedarModeAdmin(t *testing.T) {
 		require.Len(t, summaries, 1)
 		assert.EqualValues(t, 1, summaries[0]["metadata"].(map[string]any)["extra"].(map[string]any)["suppressed"])
 
-		// A create the library attempted and refused stays a create.
+		// A create the library attempted and refused stays a create, and so
+		// does an upsert whose body it could not decode.
 		var failedCreates int
 		for _, e := range events {
-			if target, _ := e["target"].(map[string]any); target["name"] == "k8s-empty" && e["type"] != "source.read" {
+			target, _ := e["target"].(map[string]any)
+			if (target["name"] == "k8s-empty" || target["name"] == "k8s-malformed") && e["type"] != "source.read" {
 				failedCreates++
 				assert.Equal(t, "source.create", e["type"])
 				assert.Equal(t, "failure", e["outcome"])
@@ -332,7 +340,7 @@ func TestNewRegistryApp_CedarModeAdmin(t *testing.T) {
 				assert.NotContains(t, e["metadata"].(map[string]any)["extra"], "mutation_committed")
 			}
 		}
-		assert.Equal(t, 1, failedCreates)
+		assert.Equal(t, 2, failedCreates)
 
 		var allowed int
 		for _, e := range events {
