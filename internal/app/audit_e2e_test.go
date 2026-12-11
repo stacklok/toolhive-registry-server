@@ -76,3 +76,23 @@ func TestAudit_LineEnvelope(t *testing.T) {
 		assert.NotContains(t, line, "service", "operator logger attributes stay off audit lines")
 	}
 }
+
+func TestAudit_RequestIDIsServerGenerated(t *testing.T) {
+	t.Parallel()
+	srv, auditLines := auditedApp(t)
+
+	resp := get(t, srv, "/registry/main/v0.1/servers", http.Header{"X-Request-Id": {"client-chosen"}})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	id := resp.Header.Get("X-Request-ID")
+	require.NotEmpty(t, id)
+	assert.NotEqual(t, "client-chosen", id, "a client's request id is never used as the id")
+
+	lines := auditLines()
+	require.Len(t, lines, 1)
+	metadata, _ := lines[0]["metadata"].(map[string]any)
+	metadataExtra, _ := metadata["extra"].(map[string]any)
+	assert.Equal(t, id, metadataExtra["request_id"])
+	source, _ := lines[0]["source"].(map[string]any)
+	sourceExtra, _ := source["extra"].(map[string]any)
+	assert.Equal(t, "client-chosen", sourceExtra["request_id"], "the client's id is kept as its claim")
+}

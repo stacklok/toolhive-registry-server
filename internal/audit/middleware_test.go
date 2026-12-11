@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stacklok/toolhive-core/audit"
 	"github.com/stretchr/testify/assert"
@@ -449,7 +448,7 @@ func TestMiddleware_IncludesRequestID(t *testing.T) {
 	inner := withRouteInfo(routeInfo, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
-	handler := middleware.RequestID(Middleware(enabledConfig(), logger)(inner))
+	handler := RequestIDMiddleware(Middleware(enabledConfig(), logger)(inner))
 
 	req := httptest.NewRequest(http.MethodPut, "/v1/sources/test-src", nil)
 	ctx := auth.ContextWithClaims(req.Context(), jwt.MapClaims{"sub": "user"})
@@ -458,9 +457,11 @@ func TestMiddleware_IncludesRequestID(t *testing.T) {
 
 	handler.ServeHTTP(rec, req)
 
-	logOutput := buf.String()
-	assert.Contains(t, logOutput, "audit_event")
-	assert.Contains(t, logOutput, "request_id")
+	var event map[string]any
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &event), buf.String())
+	extra := event["metadata"].(map[string]any)["extra"].(map[string]any)
+	require.NotEmpty(t, rec.Header().Get(RequestIDHeader))
+	assert.Equal(t, rec.Header().Get(RequestIDHeader), extra["request_id"])
 }
 
 func TestMiddleware_RicherSubjects(t *testing.T) {
@@ -859,15 +860,18 @@ func TestAuthFailureMiddleware_IncludesRequestID(t *testing.T) {
 	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	})
-	handler := middleware.RequestID(AuthFailureMiddleware(enabledConfig(), logger)(inner))
+	handler := RequestIDMiddleware(AuthFailureMiddleware(enabledConfig(), logger)(inner))
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sources", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	logOutput := buf.String()
-	assert.Contains(t, logOutput, EventAuthUnauthenticated)
-	assert.Contains(t, logOutput, "request_id")
+	var event map[string]any
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &event), buf.String())
+	assert.Equal(t, EventAuthUnauthenticated, event["type"])
+	extra := event["metadata"].(map[string]any)["extra"].(map[string]any)
+	require.NotEmpty(t, rec.Header().Get(RequestIDHeader))
+	assert.Equal(t, rec.Header().Get(RequestIDHeader), extra["request_id"])
 }
 
 func TestAuthFailureMiddleware_EventFiltering(t *testing.T) {

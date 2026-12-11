@@ -5,6 +5,7 @@ package audit
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/stacklok/toolhive-core/audit"
 )
@@ -111,33 +112,41 @@ func OutcomeFromStatus(status int) string {
 // to prevent log bloat from malicious clients.
 const maxUserAgentLen = 512
 
-// SourceFromRequest extracts the client IP and User-Agent for audit events.
+// maxClientRequestIDLen is the maximum length for the captured client
+// X-Request-ID, for the same reason.
+const maxClientRequestIDLen = 512
+
+// maxForwardedForLen is the maximum length for the captured X-Forwarded-For.
+const maxForwardedForLen = 512
+
+// sourceExtraKeyForwardedFor is the source.extra key of the X-Forwarded-For
+// claim.
+const sourceExtraKeyForwardedFor = "x_forwarded_for"
+
+// SourceFromRequest extracts the client address and the client's claims for
+// audit events.
 //
-// For the IP address, it uses r.RemoteAddr as the primary source. This is the
-// direct peer address (typically the ingress/proxy in front of the server); we
-// deliberately do not resolve it from client-supplied X-Forwarded-For /
-// X-Real-IP headers, which are spoofable. The raw X-Forwarded-For header is
-// preserved in Extra for forensic context.
+// The address is r.RemoteAddr, the direct peer (typically the ingress or
+// proxy in front of the server). It is never resolved from X-Forwarded-For or
+// X-Real-IP, which a client can set. The client's X-Request-ID, X-Forwarded-For
+// and User-Agent are recorded in source.extra as its claims; the request id
+// the server generated is in metadata.extra.request_id.
 func SourceFromRequest(r *http.Request) audit.EventSource {
 	source := audit.EventSource{
 		Type:  audit.SourceTypeNetwork,
 		Value: r.RemoteAddr,
 	}
 
-	extra := make(map[string]any, 2)
+	extra := make(map[string]any, 3)
 
-	// Preserve raw X-Forwarded-For for forensic context (the client-claimed
-	// chain, which may differ from the RemoteAddr peer recorded above).
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		extra["x_forwarded_for"] = xff
+	if id := r.Header.Get(RequestIDHeader); id != "" {
+		extra[audit.SourceExtraKeyRequestID] = truncate(id, maxClientRequestIDLen)
 	}
-
-	// Include User-Agent for forensics, truncated to prevent log bloat.
+	if xff := forwardedForClaim(r.Header); xff != "" {
+		extra[sourceExtraKeyForwardedFor] = xff
+	}
 	if ua := r.Header.Get("User-Agent"); ua != "" {
-		if len(ua) > maxUserAgentLen {
-			ua = ua[:maxUserAgentLen]
-		}
-		extra["user_agent"] = ua
+		extra[audit.SourceExtraKeyUserAgent] = truncate(ua, maxUserAgentLen)
 	}
 
 	if len(extra) > 0 {
@@ -145,4 +154,27 @@ func SourceFromRequest(r *http.Request) audit.EventSource {
 	}
 
 	return source
+}
+
+// forwardedForClaim returns the request's X-Forwarded-For entries, every
+// header line joined with ", ". A value over maxForwardedForLen keeps its last
+// bytes, starting at the first whole entry within them, since the entries the
+// proxies nearest the server append are at the end.
+func forwardedForClaim(h http.Header) string {
+	value := strings.Join(h.Values("X-Forwarded-For"), ", ")
+	if len(value) <= maxForwardedForLen {
+		return value
+	}
+	tail := value[len(value)-maxForwardedForLen:]
+	if i := strings.IndexByte(tail, ','); i >= 0 {
+		return strings.TrimLeft(tail[i+1:], " ")
+	}
+	return tail
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
 }

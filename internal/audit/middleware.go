@@ -180,7 +180,7 @@ func emitEvent(
 	if info := RouteInfoFromContext(r.Context()); info != nil && info.MutationCommitted {
 		extra["mutation_committed"] = true
 	}
-	if reqID := middleware.GetReqID(r.Context()); reqID != "" {
+	if reqID := RequestID(r.Context()); reqID != "" {
 		extra["request_id"] = reqID
 	}
 	event.Metadata.Extra = extra
@@ -220,7 +220,7 @@ func emitAuthFailureEvent(r *http.Request, logger *Logger) {
 		ComponentRegistryAPI,
 	).WithTarget(target)
 
-	if reqID := middleware.GetReqID(r.Context()); reqID != "" {
+	if reqID := RequestID(r.Context()); reqID != "" {
 		event.Metadata.Extra = map[string]any{
 			"request_id": reqID,
 		}

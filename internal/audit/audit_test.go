@@ -1,7 +1,9 @@
 package audit
 
 import (
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -51,9 +53,11 @@ func TestSourceFromRequest(t *testing.T) {
 		xff         string // X-Forwarded-For header
 		remoteAddr  string
 		userAgent   string
+		requestID   string // client X-Request-ID header
 		expectValue string
 		expectXFF   string // expected x_forwarded_for in extra
 		expectUA    string // expected user_agent in extra
+		expectReqID string // expected request_id in extra
 	}{
 		{
 			name:        "RemoteAddr is always the primary source value",
@@ -82,6 +86,20 @@ func TestSourceFromRequest(t *testing.T) {
 			expectUA:    strings.Repeat("A", maxUserAgentLen),
 		},
 		{
+			name:        "client X-Request-ID recorded as its claim",
+			remoteAddr:  "10.0.0.1:54321",
+			requestID:   "client-chosen",
+			expectValue: "10.0.0.1:54321",
+			expectReqID: "client-chosen",
+		},
+		{
+			name:        "client X-Request-ID truncated at 512 bytes",
+			remoteAddr:  "10.0.0.1:54321",
+			requestID:   strings.Repeat("r", 600),
+			expectValue: "10.0.0.1:54321",
+			expectReqID: strings.Repeat("r", maxClientRequestIDLen),
+		},
+		{
 			name:        "no headers means no extra",
 			remoteAddr:  "10.0.0.1:54321",
 			expectValue: "10.0.0.1:54321",
@@ -100,6 +118,9 @@ func TestSourceFromRequest(t *testing.T) {
 			if tt.userAgent != "" {
 				req.Header.Set("User-Agent", tt.userAgent)
 			}
+			if tt.requestID != "" {
+				req.Header.Set("X-Request-Id", tt.requestID)
+			}
 
 			source := SourceFromRequest(req)
 			assert.Equal(t, audit.SourceTypeNetwork, source.Type)
@@ -113,9 +134,77 @@ func TestSourceFromRequest(t *testing.T) {
 				require.NotNil(t, source.Extra)
 				assert.Equal(t, tt.expectUA, source.Extra["user_agent"])
 			}
-			if tt.expectXFF == "" && tt.expectUA == "" {
+			if tt.expectReqID != "" {
+				require.NotNil(t, source.Extra)
+				assert.Equal(t, tt.expectReqID, source.Extra["request_id"])
+			}
+			if tt.expectXFF == "" && tt.expectUA == "" && tt.expectReqID == "" {
 				assert.Nil(t, source.Extra)
 			}
+		})
+	}
+}
+
+func TestSourceFromRequest_ForwardedForCapped(t *testing.T) {
+	t.Parallel()
+
+	// entries returns n distinct addresses joined with ", ".
+	entries := func(from, n int) string {
+		parts := make([]string, 0, n)
+		for i := from; i < from+n; i++ {
+			parts = append(parts, fmt.Sprintf("10.20.30.%d", i))
+		}
+		return strings.Join(parts, ", ")
+	}
+	// 43 entries of 12 bytes, joined, are 600 bytes. The last 512 bytes start
+	// inside the seventh entry, so the claim starts at the eighth.
+	long := entries(100, 43)
+	require.Len(t, long, 600)
+
+	tests := []struct {
+		name   string
+		lines  []string
+		expect string
+	}{
+		{
+			name:   "short value is kept whole",
+			lines:  []string{"203.0.113.50, 70.41.3.18"},
+			expect: "203.0.113.50, 70.41.3.18",
+		},
+		{
+			name:   "header lines are joined",
+			lines:  []string{"203.0.113.50", "70.41.3.18, 10.0.0.2"},
+			expect: "203.0.113.50, 70.41.3.18, 10.0.0.2",
+		},
+		{
+			name:   "600 bytes keep the last whole entries within 512",
+			lines:  []string{long},
+			expect: entries(107, 36),
+		},
+		{
+			name:   "a single entry over 512 bytes keeps its last 512 bytes",
+			lines:  []string{strings.Repeat("x", 600)},
+			expect: strings.Repeat("x", maxForwardedForLen),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			req := httptest.NewRequest(http.MethodGet, "/v1/sources", nil)
+			req.RemoteAddr = "10.0.0.1:54321"
+			for _, line := range tt.lines {
+				req.Header.Add("X-Forwarded-For", line)
+			}
+
+			source := SourceFromRequest(req)
+			assert.Equal(t, "10.0.0.1:54321", source.Value, "the source stays the remote address")
+			require.NotNil(t, source.Extra)
+			got, _ := source.Extra["x_forwarded_for"].(string)
+			assert.Equal(t, tt.expect, got)
+			assert.LessOrEqual(t, len(got), maxForwardedForLen)
+			assert.True(t, strings.HasSuffix(strings.Join(tt.lines, ", "), got), "the claim keeps the tail")
 		})
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/stacklok/toolhive-core/audit"
 	"go.opentelemetry.io/otel/metric"
 
@@ -80,7 +79,7 @@ func (l *Logger) Admission(ctx context.Context, request *http.Request, actor, ac
 		SourceFromRequest(request), outcome, map[string]string{"actor": actor}, ComponentRegistryAPI,
 	).WithTarget(map[string]string{"action": action, "resource": resource})
 	extra := map[string]any{"decision": decision, "policy_revision": revision}
-	if reqID := middleware.GetReqID(request.Context()); reqID != "" {
+	if reqID := RequestID(request.Context()); reqID != "" {
 		extra["request_id"] = reqID
 	}
 	event.Metadata.Extra = extra

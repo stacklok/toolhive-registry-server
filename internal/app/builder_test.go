@@ -375,7 +375,7 @@ func TestBuildHTTPServer(t *testing.T) {
 				assert.NotNil(t, tt.config.middlewares)
 				assert.Greater(t, len(tt.config.middlewares), 0, "default middlewares should be set")
 			} else {
-				assert.Equal(t, 5, len(tt.config.middlewares), "custom middlewares should be preserved plus auth-failure-audit + auth + role-resolution + audit middlewares")
+				assert.Equal(t, 6, len(tt.config.middlewares), "custom middlewares should be preserved plus request-id + auth-failure-audit + auth + role-resolution + audit middlewares")
 			}
 		})
 	}
@@ -395,15 +395,15 @@ func TestBuildHTTPServer_WithMeterProvider(t *testing.T) {
 		{
 			name:                    "with meter provider adds metrics middleware",
 			meterProvider:           noop.NewMeterProvider(),
-			initialMiddlewareCount:  0,  // nil triggers defaults (5) + metrics (1) + auth-failure-audit (1) + auth (1) + roles (1) + audit (1) = 10
-			expectedMiddlewareCount: 10, // 5 default + 1 metrics + 1 auth-failure-audit + 1 auth + 1 roles + 1 audit
+			initialMiddlewareCount:  0,  // nil triggers request-id (1) + defaults (4) + metrics (1) + auth-failure-audit (1) + auth (1) + roles (1) + audit (1) = 10
+			expectedMiddlewareCount: 10, // 1 request-id + 4 default + 1 metrics + 1 auth-failure-audit + 1 auth + 1 roles + 1 audit
 			description:             "metrics middleware should be prepended when meter provider is set",
 		},
 		{
 			name:                    "without meter provider no metrics middleware",
 			meterProvider:           nil,
-			initialMiddlewareCount:  0, // nil triggers defaults (5) + auth-failure-audit (1) + auth (1) + roles (1) + audit (1) = 9
-			expectedMiddlewareCount: 9, // 5 default + 1 auth-failure-audit + 1 auth + 1 roles + 1 audit (no metrics)
+			initialMiddlewareCount:  0, // nil triggers request-id (1) + defaults (4) + auth-failure-audit (1) + auth (1) + roles (1) + audit (1) = 9
+			expectedMiddlewareCount: 9, // 1 request-id + 4 default + 1 auth-failure-audit + 1 auth + 1 roles + 1 audit (no metrics)
 			description:             "no metrics middleware should be added when meter provider is nil",
 		},
 	}
@@ -451,21 +451,21 @@ func TestBuildHTTPServer_MetricsMiddlewareWithCustomMiddlewares(t *testing.T) {
 			name:                    "meter provider with custom middlewares prepends metrics",
 			meterProvider:           noop.NewMeterProvider(),
 			customMiddlewareCount:   2,
-			expectedMiddlewareCount: 7, // 1 metrics + 2 custom + 1 auth-failure-audit + 1 auth + 1 roles + 1 audit
+			expectedMiddlewareCount: 8, // 1 request-id + 1 metrics + 2 custom + 1 auth-failure-audit + 1 auth + 1 roles + 1 audit
 			description:             "metrics middleware should be prepended to custom middlewares",
 		},
 		{
 			name:                    "no meter provider with custom middlewares",
 			meterProvider:           nil,
 			customMiddlewareCount:   2,
-			expectedMiddlewareCount: 6, // 2 custom + 1 auth-failure-audit + 1 auth + 1 roles + 1 audit (no metrics)
+			expectedMiddlewareCount: 7, // 1 request-id + 2 custom + 1 auth-failure-audit + 1 auth + 1 roles + 1 audit (no metrics)
 			description:             "no metrics middleware with custom middlewares when provider is nil",
 		},
 		{
 			name:                    "meter provider with single custom middleware",
 			meterProvider:           noop.NewMeterProvider(),
 			customMiddlewareCount:   1,
-			expectedMiddlewareCount: 6, // 1 metrics + 1 custom + 1 auth-failure-audit + 1 auth + 1 roles + 1 audit
+			expectedMiddlewareCount: 7, // 1 request-id + 1 metrics + 1 custom + 1 auth-failure-audit + 1 auth + 1 roles + 1 audit
 			description:             "metrics middleware prepended to single custom middleware",
 		},
 	}
