@@ -201,7 +201,7 @@ func LoggingMiddleware(next http.Handler) http.Handler {
 			"status", status,
 			"duration_ms", duration.Milliseconds(),
 			"response_bytes", ww.BytesWritten(),
-			"request_id", middleware.GetReqID(r.Context()),
+			"request_id", auditmw.RequestID(r.Context()),
 			"remote_addr", r.RemoteAddr,
 			"sub", sub,
 			"user", user,

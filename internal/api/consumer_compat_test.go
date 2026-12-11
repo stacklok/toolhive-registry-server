@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -134,7 +135,7 @@ func TestConsumerManagedLookupFailure(t *testing.T) {
 func TestConsumerReadsAreAudited(t *testing.T) {
 	t.Parallel()
 	logFile := filepath.Join(t.TempDir(), "audit.log")
-	logger, err := auditmw.NewLogger(logFile)
+	logger, err := auditmw.NewLogger(slog.DiscardHandler, &config.AuditConfig{Enabled: true, LogFile: logFile}, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = logger.Close() })
 

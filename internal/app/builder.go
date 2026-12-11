@@ -83,6 +83,10 @@ type registryAppConfig struct {
 	authMiddleware  func(http.Handler) http.Handler
 	authInfoHandler http.Handler
 
+	// auditLogger is the logger audit events are written to. When it is not
+	// injected, NewRegistryApp builds one from the audit config and closes it.
+	auditLogger *auditmw.Logger
+
 	// Telemetry components
 	meterProvider  metric.MeterProvider
 	tracerProvider trace.TracerProvider
@@ -150,7 +154,7 @@ func NewRegistryApp(
 			return nil, fmt.Errorf("failed to build auth middleware: %w", authErr)
 		}
 	}
-	auditLogger, err := buildAuditLogger(cfg.config)
+	auditLogger, ownedAuditLogger, err := buildAuditLogger(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create audit logger: %w", err)
 	}
@@ -161,8 +165,8 @@ func NewRegistryApp(
 		if !cleanupNeeded {
 			return
 		}
-		if auditLogger != nil {
-			_ = auditLogger.Close()
+		if ownedAuditLogger != nil {
+			_ = ownedAuditLogger.Close()
 		}
 		if cfg.storageFactory != nil {
 			cfg.storageFactory.Cleanup()
@@ -201,8 +205,8 @@ func NewRegistryApp(
 	cleanupNeeded = false
 
 	cancelFunc := func() {
-		if auditLogger != nil {
-			_ = auditLogger.Close()
+		if ownedAuditLogger != nil {
+			_ = ownedAuditLogger.Close()
 		}
 		if cfg.storageFactory != nil {
 			cfg.storageFactory.Cleanup()
@@ -333,6 +337,16 @@ func WithReconcileOptions(o reconcile.Options) RegistryAppOptions {
 func WithMeterProvider(mp metric.MeterProvider) RegistryAppOptions {
 	return func(cfg *registryAppConfig) error {
 		cfg.meterProvider = mp
+		return nil
+	}
+}
+
+// WithAuditLogger sets the logger audit events are written to. The caller
+// keeps ownership and closes it. When audit is disabled in the config, no
+// audit events are written.
+func WithAuditLogger(l *auditmw.Logger) RegistryAppOptions {
+	return func(cfg *registryAppConfig) error {
+		cfg.auditLogger = l
 		return nil
 	}
 }
@@ -562,13 +576,12 @@ func buildHTTPServer(
 	// Use default middlewares if not provided
 	if b.middlewares == nil {
 		b.middlewares = []func(http.Handler) http.Handler{
-			middleware.RequestID,
 			// middleware.RealIP is intentionally omitted: it was deprecated in
 			// chi v5.3.0 because it blindly trusts client-supplied headers
 			// (True-Client-IP / X-Real-IP / leftmost X-Forwarded-For) and
 			// mutates r.RemoteAddr, which is an IP-spoofing risk. We keep
-			// r.RemoteAddr as the direct peer address; the raw X-Forwarded-For
-			// header is still preserved for forensics in audit events.
+			// r.RemoteAddr as the direct peer address; audit events record
+			// X-Forwarded-For as the client's claim.
 			middleware.Recoverer,
 			middleware.Timeout(b.requestTimeout),
 			api.LoggingMiddleware,
@@ -580,6 +593,10 @@ func buildHTTPServer(
 	if err := addObservabilityMiddlewares(b); err != nil {
 		return nil, err
 	}
+
+	// The request id is generated outermost, so every response returns it
+	// and every log line and audit event of the request carries it.
+	b.middlewares = append([]func(http.Handler) http.Handler{auditmw.RequestIDMiddleware}, b.middlewares...)
 
 	// Create auth middleware that bypasses public paths
 	publicPaths := defaultPublicPaths
@@ -793,17 +810,22 @@ func ensureStorageFactory(ctx context.Context, cfg *registryAppConfig) error {
 	return nil
 }
 
-// buildAuditLogger creates a dedicated audit logger when audit logging is enabled.
-// Returns nil when audit is not enabled.
-func buildAuditLogger(cfg *config.Config) (*auditmw.Logger, error) {
-	if cfg == nil || !cfg.IsAuditEnabled() {
-		return nil, nil
+// buildAuditLogger returns the logger audit events are written to, or nil
+// when audit is disabled. Without an injected logger it builds one over the
+// default logger's handler and returns it as owned too, for the caller to
+// close.
+func buildAuditLogger(b *registryAppConfig) (logger, owned *auditmw.Logger, err error) {
+	if !b.config.IsAuditEnabled() {
+		return nil, nil, nil
 	}
-	var logFile string
-	if cfg.Audit != nil {
-		logFile = cfg.Audit.LogFile
+	if b.auditLogger != nil {
+		return b.auditLogger, nil, nil
 	}
-	return auditmw.NewLogger(logFile)
+	owned, err = auditmw.NewLogger(slog.Default().Handler(), b.config.Audit, b.meterProvider)
+	if err != nil {
+		return nil, nil, err
+	}
+	return owned, owned, nil
 }
 
 // securityHeadersMiddleware sets baseline security response headers on every request.

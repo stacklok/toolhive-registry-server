@@ -6,9 +6,9 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/go-chi/chi/v5/middleware"
 	upstreamv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 
+	auditmw "github.com/stacklok/toolhive-registry-server/internal/audit"
 	"github.com/stacklok/toolhive-registry-server/internal/auth"
 	"github.com/stacklok/toolhive-registry-server/pkg/registry/catalog"
 	"github.com/stacklok/toolhive-registry-server/pkg/registry/httpapi"
@@ -51,7 +51,7 @@ func (p compatPages) List(ctx context.Context, view string, q catalog.Query) (ca
 		slog.InfoContext(ctx, "List servers completed",
 			"result_count", len(page.Entries),
 			"has_more", page.NextCursor != "",
-			"request_id", middleware.GetReqID(ctx),
+			"request_id", auditmw.RequestID(ctx),
 			"sub", sub,
 			"user", user,
 		)
@@ -85,7 +85,7 @@ func (p compatPages) ListVersions(
 		slog.InfoContext(ctx, "List versions completed",
 			"result_count", len(page.Entries),
 			"server_name", name.Name,
-			"request_id", middleware.GetReqID(ctx),
+			"request_id", auditmw.RequestID(ctx),
 			"sub", sub,
 			"user", user,
 		)

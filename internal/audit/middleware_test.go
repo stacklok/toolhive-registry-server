@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stacklok/toolhive-core/audit"
 	"github.com/stretchr/testify/assert"
@@ -21,11 +20,9 @@ import (
 	"github.com/stacklok/toolhive-registry-server/internal/config"
 )
 
-// newTestLogger creates a Logger that writes to the provided buffer.
-// Since tests are in the same package, we can access unexported fields.
+// newTestLogger creates a Logger that writes audit lines to the provided buffer.
 func newTestLogger(buf *bytes.Buffer) *Logger {
-	handler := slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: audit.LevelAudit})
-	return &Logger{logger: slog.New(handler)}
+	return &Logger{logger: newSlogLogger(slog.DiscardHandler, buf, true, nil)}
 }
 
 // enabledConfig returns a minimal enabled AuditConfig for testing.
@@ -451,7 +448,7 @@ func TestMiddleware_IncludesRequestID(t *testing.T) {
 	inner := withRouteInfo(routeInfo, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
-	handler := middleware.RequestID(Middleware(enabledConfig(), logger)(inner))
+	handler := RequestIDMiddleware(Middleware(enabledConfig(), logger)(inner))
 
 	req := httptest.NewRequest(http.MethodPut, "/v1/sources/test-src", nil)
 	ctx := auth.ContextWithClaims(req.Context(), jwt.MapClaims{"sub": "user"})
@@ -460,9 +457,11 @@ func TestMiddleware_IncludesRequestID(t *testing.T) {
 
 	handler.ServeHTTP(rec, req)
 
-	logOutput := buf.String()
-	assert.Contains(t, logOutput, "audit_event")
-	assert.Contains(t, logOutput, "request_id")
+	var event map[string]any
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &event), buf.String())
+	extra := event["metadata"].(map[string]any)["extra"].(map[string]any)
+	require.NotEmpty(t, rec.Header().Get(RequestIDHeader))
+	assert.Equal(t, rec.Header().Get(RequestIDHeader), extra["request_id"])
 }
 
 func TestMiddleware_RicherSubjects(t *testing.T) {
@@ -861,15 +860,18 @@ func TestAuthFailureMiddleware_IncludesRequestID(t *testing.T) {
 	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	})
-	handler := middleware.RequestID(AuthFailureMiddleware(enabledConfig(), logger)(inner))
+	handler := RequestIDMiddleware(AuthFailureMiddleware(enabledConfig(), logger)(inner))
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sources", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	logOutput := buf.String()
-	assert.Contains(t, logOutput, EventAuthUnauthenticated)
-	assert.Contains(t, logOutput, "request_id")
+	var event map[string]any
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &event), buf.String())
+	assert.Equal(t, EventAuthUnauthenticated, event["type"])
+	extra := event["metadata"].(map[string]any)["extra"].(map[string]any)
+	require.NotEmpty(t, rec.Header().Get(RequestIDHeader))
+	assert.Equal(t, rec.Header().Get(RequestIDHeader), extra["request_id"])
 }
 
 func TestAuthFailureMiddleware_EventFiltering(t *testing.T) {
@@ -1142,7 +1144,7 @@ func TestMiddleware_UnannotatedRouteSkips(t *testing.T) {
 func TestLogger_NewLoggerStdout(t *testing.T) {
 	t.Parallel()
 
-	l, err := NewLogger("")
+	l, err := NewLogger(slog.DiscardHandler, enabledConfig(), nil)
 	require.NoError(t, err)
 	require.NotNil(t, l)
 	assert.NotNil(t, l.Slog())
@@ -1156,7 +1158,7 @@ func TestLogger_NewLoggerFile(t *testing.T) {
 
 	tmpFile := t.TempDir() + "/audit.log"
 
-	l, err := NewLogger(tmpFile)
+	l, err := NewLogger(slog.DiscardHandler, &config.AuditConfig{Enabled: true, LogFile: tmpFile}, nil)
 	require.NoError(t, err)
 	require.NotNil(t, l)
 	assert.NotNil(t, l.Slog())
@@ -1178,7 +1180,7 @@ func TestLogger_RendersAuditLevelAsString(t *testing.T) {
 
 	tmpFile := t.TempDir() + "/audit.log"
 
-	l, err := NewLogger(tmpFile)
+	l, err := NewLogger(slog.DiscardHandler, &config.AuditConfig{Enabled: true, LogFile: tmpFile}, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, l.Close()) })
 
@@ -1198,7 +1200,8 @@ func TestLogger_RendersAuditLevelAsString(t *testing.T) {
 func TestLogger_NewLoggerInvalidPath(t *testing.T) {
 	t.Parallel()
 
-	l, err := NewLogger("/nonexistent/directory/audit.log")
+	l, err := NewLogger(slog.DiscardHandler,
+		&config.AuditConfig{Enabled: true, LogFile: "/nonexistent/directory/audit.log"}, nil)
 	assert.Error(t, err)
 	assert.Nil(t, l)
 	assert.Contains(t, err.Error(), "failed to open audit log file")
