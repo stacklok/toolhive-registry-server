@@ -321,6 +321,19 @@ func TestNewRegistryApp_CedarModeAdmin(t *testing.T) {
 		require.Len(t, summaries, 1)
 		assert.EqualValues(t, 1, summaries[0]["metadata"].(map[string]any)["extra"].(map[string]any)["suppressed"])
 
+		// A create the library attempted and refused stays a create.
+		var failedCreates int
+		for _, e := range events {
+			if target, _ := e["target"].(map[string]any); target["name"] == "k8s-empty" && e["type"] != "source.read" {
+				failedCreates++
+				assert.Equal(t, "source.create", e["type"])
+				assert.Equal(t, "failure", e["outcome"])
+				assert.Equal(t, "invalid_request", e["metadata"].(map[string]any)["extra"].(map[string]any)["reason"])
+				assert.NotContains(t, e["metadata"].(map[string]any)["extra"], "mutation_committed")
+			}
+		}
+		assert.Equal(t, 1, failedCreates)
+
 		var allowed int
 		for _, e := range events {
 			if e["type"] == "source.list" && e["subjects"].(map[string]any)["user_id"] == "admin" {

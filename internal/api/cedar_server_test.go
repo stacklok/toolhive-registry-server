@@ -396,6 +396,11 @@ func TestNewCedarServer_AuditsAdminUpsertFromMutationResult(t *testing.T) {
 		{name: "post-commit failure is still a committed create", path: "/v1/sources/new",
 			createErr:  &catalog.PostCommitError{Cause: context.DeadlineExceeded},
 			wantStatus: http.StatusServiceUnavailable, wantEvent: "source.create", wantCommitted: true},
+		// The create was attempted and failed: the event is the create, not
+		// marked committed.
+		{name: "failed create is still a create", path: "/v1/sources/new",
+			createErr:  persistence.ErrInvalid,
+			wantStatus: http.StatusBadRequest, wantEvent: "source.create"},
 	}
 
 	for _, tt := range tests {
@@ -412,7 +417,11 @@ func TestNewCedarServer_AuditsAdminUpsertFromMutationResult(t *testing.T) {
 			require.Len(t, logged, 1)
 			assert.Equal(t, tt.wantEvent, logged[0]["type"])
 			extra := eventExtra(t, logged[0])
-			assert.Equal(t, tt.wantCommitted, extra["mutation_committed"])
+			if tt.wantCommitted {
+				assert.Equal(t, true, extra["mutation_committed"])
+			} else {
+				assert.NotContains(t, extra, "mutation_committed")
+			}
 			target := logged[0]["target"].(map[string]any)
 			assert.Equal(t, "source", target["resource_type"])
 		})
