@@ -86,15 +86,6 @@ const (
 	EventUserInfo            = "user.info"
 )
 
-// Event types for audit logging — security events.
-const (
-	// EventAuthUnauthenticated is emitted when a request fails authentication
-	// (HTTP 401). Captured by the pre-auth middleware so that auth failures
-	// are visible to SIEM systems even though the post-auth audit middleware
-	// never fires for rejected requests.
-	EventAuthUnauthenticated = "auth.unauthenticated"
-)
-
 // legacyEventTypes are the request event types the server shipped before
 // event types took the <area>.<resource>.<verb> form. They are never renamed,
 // because eventTypes and excludeEventTypes filters and SIEM rules match on

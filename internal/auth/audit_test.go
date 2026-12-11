@@ -1,0 +1,145 @@
+package auth
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/golang-jwt/jwt/v5"
+	thvauth "github.com/stacklok/toolhive/pkg/auth"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	auditmw "github.com/stacklok/toolhive-registry-server/internal/audit"
+	"github.com/stacklok/toolhive-registry-server/internal/auth/mocks"
+	"github.com/stacklok/toolhive-registry-server/internal/config"
+)
+
+// audited wraps inner in the audit middlewares as the server installs them:
+// the refusal middleware outside it, the audit middleware inside. inner is
+// wrapped with authenticate, and the audited route records a source.read. It
+// returns the handler and a function that returns the audit lines.
+func audited(
+	t *testing.T, authenticate func(http.Handler) http.Handler, inner http.Handler,
+) (http.Handler, func() []map[string]any) {
+	t.Helper()
+	logFile := filepath.Join(t.TempDir(), "audit.log")
+	cfg := &config.AuditConfig{Enabled: true, LogFile: logFile}
+	logger, err := auditmw.NewLogger(slog.DiscardHandler, cfg, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = logger.Close() })
+	rec := auditmw.NewRecorder(logger, nil)
+
+	route := auditmw.Audited(auditmw.EventSourceRead, auditmw.ResourceTypeSource, "", inner.ServeHTTP)
+	handler := auditmw.RequestIDMiddleware(auditmw.RefusalMiddleware(cfg, rec)(authenticate(auditmw.Middleware(cfg, rec)(route))))
+	return handler, func() []map[string]any {
+		require.NoError(t, rec.Close())
+		require.NoError(t, logger.Close())
+		data, err := os.ReadFile(logFile) //nolint:gosec // path is test-controlled
+		require.NoError(t, err)
+		var lines []map[string]any
+		scanner := bufio.NewScanner(bytes.NewReader(data))
+		for scanner.Scan() {
+			var line map[string]any
+			require.NoError(t, json.Unmarshal(scanner.Bytes(), &line), scanner.Text())
+			lines = append(lines, line)
+		}
+		return lines
+	}
+}
+
+// providerMiddleware returns the authentication middleware over one provider
+// whose validator returns claims for "Bearer good" and fails any other token.
+func providerMiddleware(t *testing.T, claims jwt.MapClaims) func(http.Handler) http.Handler {
+	t.Helper()
+	validator := mocks.NewMocktokenValidatorInterface(gomock.NewController(t))
+	validator.EXPECT().ValidateToken(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, token string) (jwt.MapClaims, error) {
+			if token != "good" {
+				return nil, errors.New("validation failed")
+			}
+			return claims, nil
+		}).AnyTimes()
+	m, err := newMultiProviderMiddleware(context.Background(), singleProviderConfig(), "", "",
+		func(context.Context, thvauth.TokenValidatorConfig) (tokenValidatorInterface, error) {
+			return validator, nil
+		})
+	require.NoError(t, err)
+	return m.Middleware
+}
+
+func okHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+}
+
+func eventExtra(line map[string]any) map[string]any {
+	return line["metadata"].(map[string]any)["extra"].(map[string]any)
+}
+
+func TestMultiProviderMiddleware_MarksRefusals(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		authHeader string
+		wantReason string
+	}{
+		{name: "no authorization header", wantReason: auditmw.ReasonMissingToken},
+		{name: "malformed authorization header", authHeader: "Basic xyz", wantReason: auditmw.ReasonInvalidToken},
+		{name: "token that fails validation", authHeader: "Bearer bad", wantReason: auditmw.ReasonInvalidToken},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			handler, lines := audited(t, providerMiddleware(t, nil), okHandler())
+
+			req := httptest.NewRequest(http.MethodGet, "/v1/sources/s", nil)
+			if tt.authHeader != "" {
+				req.Header.Set("Authorization", tt.authHeader)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusUnauthorized, rec.Code)
+
+			logged := lines()
+			require.Len(t, logged, 1)
+			assert.Equal(t, auditmw.EventRequestAuthenticate, logged[0]["type"])
+			assert.Equal(t, map[string]any{"principal_kind": "anonymous"}, logged[0]["subjects"])
+			assert.Equal(t, tt.wantReason, eventExtra(logged[0])["reason"])
+		})
+	}
+}
+
+func TestRequireRole_MarksRefusal(t *testing.T) {
+	t.Parallel()
+
+	authzCfg := &config.AuthzConfig{Roles: config.RolesConfig{ManageSources: []map[string]any{{"role": "editor"}}}}
+	claims := jwt.MapClaims{"iss": "https://issuer.example.com", "sub": "user-1"}
+	authenticate := func(next http.Handler) http.Handler {
+		return providerMiddleware(t, claims)(ResolveRolesMiddleware(authzCfg)(RequireRole(RoleManageSources, authzCfg)(next)))
+	}
+	handler, lines := audited(t, authenticate, okHandler())
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/sources/s", nil)
+	req.Header.Set("Authorization", "Bearer good")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+
+	logged := lines()
+	require.Len(t, logged, 1, "the refusal replaces the request event")
+	assert.Equal(t, auditmw.EventRequestAuthorize, logged[0]["type"])
+	assert.Equal(t, "user-1", logged[0]["subjects"].(map[string]any)["user_id"])
+	assert.Equal(t, auditmw.ReasonForbidden, eventExtra(logged[0])["reason"])
+	assert.Equal(t, "GET /v1/sources/s", logged[0]["target"].(map[string]any)["id"])
+}

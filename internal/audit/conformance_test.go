@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/stacklok/toolhive-core/audit"
 	"github.com/stacklok/toolhive-core/audit/audittest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,10 +28,11 @@ var conformanceClaims = jwt.MapClaims{
 	"iss": "https://idp.example.com", "sub": "alice@example.com", "name": "Alice", "azp": "registry-cli",
 }
 
-// auditServer serves handler behind the server's request id, a stand-in for
-// authentication that verifies conformanceClaims as a super admin, and the
-// audit middleware. It returns the handler and a function that closes the
-// audit log and returns its bytes.
+// auditServer serves handler behind the server's request id, the refusal
+// middleware, a stand-in for authentication that verifies conformanceClaims
+// as a super admin and refuses requests with X-Anonymous set, and the audit
+// middleware. It returns the handler and a function that closes the recorder
+// and the audit log and returns its bytes.
 func auditServer(t *testing.T, handler http.Handler) (http.Handler, func() []byte) {
 	t.Helper()
 	logFile := filepath.Join(t.TempDir(), "audit.log")
@@ -42,13 +44,19 @@ func auditServer(t *testing.T, handler http.Handler) (http.Handler, func() []byt
 
 	authenticate := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Anonymous") != "" {
+				auditmw.MarkAuthenticationRefusal(r.Context(), auditmw.ReasonMissingToken, audit.Target{})
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
 			ctx := auth.ContextWithVerifiedClaims(r.Context(), conformanceClaims)
 			ctx = auth.ContextWithRoles(ctx, auth.AllRoles())
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
-	chain := auditmw.RequestIDMiddleware(authenticate(auditmw.Middleware(cfg, rec)(handler)))
+	chain := auditmw.RequestIDMiddleware(auditmw.RefusalMiddleware(cfg, rec)(authenticate(auditmw.Middleware(cfg, rec)(handler))))
 	return chain, func() []byte {
+		require.NoError(t, rec.Close())
 		require.NoError(t, logger.Close())
 		data, err := os.ReadFile(logFile) //nolint:gosec // path is test-controlled
 		require.NoError(t, err)
@@ -67,9 +75,23 @@ func TestAuditConformance_EveryEventType(t *testing.T) {
 	for _, eventType := range auditmw.LegacyEventTypes() {
 		mux.Handle("/"+eventType, auditmw.Audited(eventType, auditmw.ResourceTypeSource, "", statusHandler(http.StatusOK)))
 	}
+	mux.HandleFunc("/forbidden", func(w http.ResponseWriter, r *http.Request) {
+		auditmw.MarkAuthorizationRefusal(r.Context(), auditmw.ReasonForbidden, audit.Target{}, nil)
+		w.WriteHeader(http.StatusForbidden)
+	})
 	handler, output := auditServer(t, mux)
 	for _, eventType := range auditmw.LegacyEventTypes() {
 		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/"+eventType, nil))
+	}
+	// Refusals, repeated to write the key's summary and the anonymous
+	// overflow summary.
+	for range 2 {
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodDelete, "/forbidden", nil))
+	}
+	for range audit.AnonymousRefusalBudget + 1 {
+		req := httptest.NewRequest(http.MethodGet, "/v1/sources", nil)
+		req.Header.Set("X-Anonymous", "true")
+		handler.ServeHTTP(httptest.NewRecorder(), req)
 	}
 
 	data := output()
@@ -78,7 +100,9 @@ func TestAuditConformance_EveryEventType(t *testing.T) {
 	for _, line := range decodeLines(t, data) {
 		written[line["type"].(string)] = true
 	}
-	for _, eventType := range auditmw.LegacyEventTypes() {
+	declared := append(auditmw.LegacyEventTypes(),
+		auditmw.EventRequestAuthenticate, auditmw.EventRequestAuthorize, audit.RefusalOverflowEventType)
+	for _, eventType := range declared {
 		assert.True(t, written[eventType], "event type %s is written", eventType)
 	}
 }

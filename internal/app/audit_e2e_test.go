@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stacklok/toolhive-core/logging"
@@ -102,4 +103,37 @@ func TestAudit_RequestIDIsServerGenerated(t *testing.T) {
 	source, _ := lines[0]["source"].(map[string]any)
 	sourceExtra, _ := source["extra"].(map[string]any)
 	assert.Equal(t, "client-chosen", sourceExtra["request_id"], "the client's id is kept as its claim")
+}
+
+func TestServer_RefusalLimiterClosedOnShutdown(t *testing.T) {
+	t.Parallel()
+	iss := newTestIssuer(t)
+	cfg := catalogTestConfig(newTestDatabaseConfig(t))
+	cfg.Auth = iss.authConfig()
+	cfg.Auth.Authz = &config.AuthzConfig{Roles: config.RolesConfig{ManageSources: []map[string]any{{"groups": "admins"}}}}
+	logFile := filepath.Join(t.TempDir(), "audit.log")
+	cfg.Audit = &config.AuditConfig{Enabled: true, LogFile: logFile}
+	logger, err := auditmw.NewLogger(slog.DiscardHandler, cfg.Audit, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = logger.Close() })
+	app := newTestRegistryApp(t, WithConfig(cfg), WithReconcileOptions(fastReconcile), WithAuditLogger(logger))
+	srv := httptest.NewServer(app.GetHTTPServer().Handler)
+	t.Cleanup(srv.Close)
+
+	token := iss.token(t, jwt.MapClaims{"sub": "alice"})
+	for range 3 {
+		resp := get(t, srv, "/v1/sources", bearer(token))
+		require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	}
+	srv.Close()
+	require.NoError(t, app.Stop(5*time.Second))
+	require.NoError(t, logger.Close())
+
+	lines := readJSONLines(t, logFile)
+	require.Len(t, lines, 2, "the first refusal, then its summary")
+	for _, line := range lines {
+		assert.Equal(t, auditmw.EventRequestAuthorize, line["type"])
+	}
+	extra := lines[1]["metadata"].(map[string]any)["extra"].(map[string]any)
+	assert.EqualValues(t, 2, extra["suppressed"], "Stop writes the pending summary")
 }

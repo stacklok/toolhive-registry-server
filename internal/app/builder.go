@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
@@ -160,15 +161,24 @@ func NewRegistryApp(
 	}
 	auditRecorder := buildAuditRecorder(cfg, auditLogger)
 
+	// closeAudit writes the pending refusal summaries, then closes the audit
+	// logger this app built.
+	closeAudit := func() {
+		if auditRecorder != nil {
+			_ = auditRecorder.Close()
+		}
+		if ownedAuditLogger != nil {
+			_ = ownedAuditLogger.Close()
+		}
+	}
+
 	// Ensure cleanup happens on error
 	var cleanupNeeded = true
 	defer func() {
 		if !cleanupNeeded {
 			return
 		}
-		if ownedAuditLogger != nil {
-			_ = ownedAuditLogger.Close()
-		}
+		closeAudit()
 		if cfg.storageFactory != nil {
 			cfg.storageFactory.Cleanup()
 		}
@@ -206,9 +216,6 @@ func NewRegistryApp(
 	cleanupNeeded = false
 
 	cancelFunc := func() {
-		if ownedAuditLogger != nil {
-			_ = ownedAuditLogger.Close()
-		}
 		if cfg.storageFactory != nil {
 			cfg.storageFactory.Cleanup()
 		}
@@ -225,6 +232,7 @@ func NewRegistryApp(
 		internalHTTPServer: internalHTTPServer,
 		ctx:                appCtx,
 		cancelFunc:         cancelFunc,
+		closeAudit:         sync.OnceFunc(closeAudit),
 	}, nil
 }
 
@@ -611,10 +619,9 @@ func buildHTTPServer(
 		auditCfg = b.config.Audit
 	}
 
-	// Auth failure audit middleware runs BEFORE auth so it can observe 401
-	// rejections that never reach the post-auth audit middleware. This is
-	// critical for SIEM visibility into failed authentication attempts.
-	b.middlewares = append(b.middlewares, auditmw.AuthFailureMiddleware(auditCfg, auditLogger))
+	// The refusal middleware runs before authentication, so it records the
+	// requests authentication refuses, which never reach the audit middleware.
+	b.middlewares = append(b.middlewares, auditmw.RefusalMiddleware(auditCfg, auditRecorder))
 
 	if b.config != nil && b.config.AuthorizationMode() == config.AuthorizationModeCedar {
 		return buildCedarHTTPServer(b, pages, auditCfg, auditLogger, auditRecorder)

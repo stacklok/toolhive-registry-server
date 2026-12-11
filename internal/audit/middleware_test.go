@@ -772,9 +772,9 @@ func TestMiddleware_EventTypeFiltering(t *testing.T) {
 	})
 }
 
-// --- AuthFailureMiddleware tests ---
+// --- RefusalMiddleware tests ---
 
-func TestAuthFailureMiddleware_Disabled(t *testing.T) {
+func TestRefusalMiddleware_Disabled(t *testing.T) {
 	t.Parallel()
 
 	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -782,20 +782,20 @@ func TestAuthFailureMiddleware_Disabled(t *testing.T) {
 	})
 
 	tests := []struct {
-		name   string
-		cfg    *config.AuditConfig
-		logger *Logger
+		name string
+		cfg  *config.AuditConfig
+		rec  *Recorder
 	}{
-		{name: "nil config", cfg: nil, logger: newTestLogger(&bytes.Buffer{})},
-		{name: "disabled config", cfg: &config.AuditConfig{Enabled: false}, logger: newTestLogger(&bytes.Buffer{})},
-		{name: "nil logger", cfg: enabledConfig(), logger: nil},
+		{name: "nil config", cfg: nil, rec: newTestRecorder(&bytes.Buffer{})},
+		{name: "disabled config", cfg: &config.AuditConfig{Enabled: false}, rec: newTestRecorder(&bytes.Buffer{})},
+		{name: "nil recorder", cfg: enabledConfig(), rec: nil},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			handler := AuthFailureMiddleware(tt.cfg, tt.logger)(inner)
+			handler := RefusalMiddleware(tt.cfg, tt.rec)(inner)
 			req := httptest.NewRequest(http.MethodGet, "/v1/sources", nil)
 			rec := httptest.NewRecorder()
 
@@ -805,31 +805,52 @@ func TestAuthFailureMiddleware_Disabled(t *testing.T) {
 	}
 }
 
-func TestAuthFailureMiddleware_Emits401Event(t *testing.T) {
+func TestRefusalMiddleware_Emits401Event(t *testing.T) {
 	t.Parallel()
 
-	var buf bytes.Buffer
-	logger := newTestLogger(&buf)
+	tests := []struct {
+		name       string
+		mark       string
+		wantReason string
+	}{
+		{name: "unmarked 401 is unauthenticated", wantReason: "unauthenticated"},
+		{name: "missing token", mark: ReasonMissingToken, wantReason: "missing_token"},
+		{name: "invalid token", mark: ReasonInvalidToken, wantReason: "invalid_token"},
+	}
 
-	handler := AuthFailureMiddleware(enabledConfig(), logger)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	req := httptest.NewRequest(http.MethodGet, "/v1/sources", nil)
-	req.RemoteAddr = "10.0.0.1:12345"
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
+			var buf bytes.Buffer
+			auditRec := newTestRecorder(&buf)
+			handler := RefusalMiddleware(enabledConfig(), auditRec)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.mark != "" {
+					MarkAuthenticationRefusal(r.Context(), tt.mark, audit.Target{})
+				}
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
 
-	logOutput := buf.String()
-	assert.Contains(t, logOutput, "audit_event")
-	assert.Contains(t, logOutput, EventAuthUnauthenticated)
-	assert.Contains(t, logOutput, "denied")
-	assert.Contains(t, logOutput, "unknown")
-	assert.Contains(t, logOutput, "10.0.0.1:12345")
-	assert.Contains(t, logOutput, ComponentRegistryAPI)
+			req := httptest.NewRequest(http.MethodGet, "/v1/sources", nil)
+			req.RemoteAddr = "10.0.0.1:12345"
+			handler.ServeHTTP(httptest.NewRecorder(), req)
+
+			event := decodeLine(t, &buf)
+			assert.Equal(t, EventRequestAuthenticate, event["type"])
+			assert.Equal(t, "denied", event["outcome"])
+			assert.Equal(t, ComponentRegistryAPI, event["component"])
+			assert.Equal(t, map[string]any{"principal_kind": "anonymous"}, event["subjects"])
+			assert.Equal(t, map[string]any{"type": "endpoint", "id": "GET /v1/sources", "method": "GET", "path": "/v1/sources"},
+				event["target"])
+			assert.Equal(t, tt.wantReason, event["metadata"].(map[string]any)["extra"].(map[string]any)["reason"])
+			source := event["source"].(map[string]any)
+			assert.Equal(t, "local", source["type"], "a refusal never records the client address")
+			assert.NotContains(t, buf.String(), "10.0.0.1")
+		})
+	}
 }
 
-func TestAuthFailureMiddleware_SkipsNon401(t *testing.T) {
+func TestRefusalMiddleware_SkipsNon401(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -846,9 +867,9 @@ func TestAuthFailureMiddleware_SkipsNon401(t *testing.T) {
 			t.Parallel()
 
 			var buf bytes.Buffer
-			logger := newTestLogger(&buf)
+			auditRec := newTestRecorder(&buf)
 
-			handler := AuthFailureMiddleware(enabledConfig(), logger)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			handler := RefusalMiddleware(enabledConfig(), auditRec)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(tt.status)
 			}))
 
@@ -856,46 +877,45 @@ func TestAuthFailureMiddleware_SkipsNon401(t *testing.T) {
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 
-			assert.Empty(t, buf.String(), "non-401 status should not produce auth failure events")
+			assert.Empty(t, buf.String(), "an unmarked non-401 status is not a refusal")
 		})
 	}
 }
 
-func TestAuthFailureMiddleware_IncludesRequestID(t *testing.T) {
+func TestRefusalMiddleware_IncludesRequestID(t *testing.T) {
 	t.Parallel()
 
 	var buf bytes.Buffer
-	logger := newTestLogger(&buf)
+	auditRec := newTestRecorder(&buf)
 
 	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	})
-	handler := RequestIDMiddleware(AuthFailureMiddleware(enabledConfig(), logger)(inner))
+	handler := RequestIDMiddleware(RefusalMiddleware(enabledConfig(), auditRec)(inner))
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sources", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	var event map[string]any
-	require.NoError(t, json.Unmarshal(buf.Bytes(), &event), buf.String())
-	assert.Equal(t, EventAuthUnauthenticated, event["type"])
+	event := decodeLine(t, &buf)
+	assert.Equal(t, EventRequestAuthenticate, event["type"])
 	extra := event["metadata"].(map[string]any)["extra"].(map[string]any)
 	require.NotEmpty(t, rec.Header().Get(RequestIDHeader))
 	assert.Equal(t, rec.Header().Get(RequestIDHeader), extra["request_id"])
 }
 
-func TestAuthFailureMiddleware_EventFiltering(t *testing.T) {
+func TestRefusalMiddleware_EventFiltering(t *testing.T) {
 	t.Parallel()
 
 	var buf bytes.Buffer
-	logger := newTestLogger(&buf)
+	auditRec := newTestRecorder(&buf)
 
 	cfg := &config.AuditConfig{
 		Enabled:           true,
-		ExcludeEventTypes: []string{EventAuthUnauthenticated},
+		ExcludeEventTypes: []string{EventRequestAuthenticate},
 	}
 
-	handler := AuthFailureMiddleware(cfg, logger)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	handler := RefusalMiddleware(cfg, auditRec)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 

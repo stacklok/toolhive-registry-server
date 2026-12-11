@@ -180,7 +180,8 @@ func TestNewRegistryApp_CedarModeAnonymousCatalog(t *testing.T) {
 	// Stop sync before closing storage, as RegistryApp.Stop does; closing the
 	// pool under a running sync makes the sync fail.
 	require.NoError(t, app.components.Sync.Stop())
-	app.cancelFunc() // closes the audit log
+	app.cancelFunc()
+	app.closeAudit()
 	events := readJSONLines(t, auditLog)
 	var admissions, deniedReads int
 	for _, e := range events {
@@ -381,6 +382,7 @@ func TestNewRegistryApp_AuthorizationModeIsFixed(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 				app.cancelFunc()
+				app.closeAudit()
 			}
 			assert.Equal(t, string(tt.first), recordedMode(t, conn), "the recorded mode never changes")
 		})

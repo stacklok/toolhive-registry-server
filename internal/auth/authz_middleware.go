@@ -5,7 +5,10 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/stacklok/toolhive-core/audit"
+
 	"github.com/stacklok/toolhive-registry-server/internal/api/common"
+	auditmw "github.com/stacklok/toolhive-registry-server/internal/audit"
 	"github.com/stacklok/toolhive-registry-server/internal/config"
 )
 
@@ -70,6 +73,7 @@ func RequireRole(role Role, authzCfg *config.AuthzConfig) func(http.Handler) htt
 
 			roles := RolesFromContext(r.Context())
 			if !HasRole(roles, role) {
+				auditmw.MarkAuthorizationRefusal(r.Context(), auditmw.ReasonForbidden, audit.Target{}, nil)
 				common.WriteErrorResponse(w, "forbidden: insufficient permissions", http.StatusForbidden)
 				return
 			}

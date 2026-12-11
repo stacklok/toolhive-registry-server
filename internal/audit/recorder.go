@@ -16,21 +16,30 @@ import (
 const targetTypeEndpoint = "endpoint"
 
 // Recorder builds the server's audit events with one toolhive-core event
-// builder and writes them to the audit logger. Every event's subjects come
-// from the audit.Actor the authentication middleware stored in the request
-// context.
+// builder and writes them to the audit logger through one refusal limiter,
+// which bounds refusals. Every event's subjects come from the audit.Actor
+// the authentication middleware stored in the request context. Build one per
+// process and Close it once the server has drained.
 type Recorder struct {
 	builder *audit.EventBuilder
+	limiter *audit.RefusalLimiter
 	logger  *slog.Logger
 }
 
 // NewRecorder returns a Recorder that writes to logger. Events the builder
-// refuses are counted on mp.
+// refuses and refusals are counted on mp.
 func NewRecorder(logger *Logger, mp metric.MeterProvider) *Recorder {
 	return &Recorder{
 		builder: audit.NewEventBuilder(ComponentRegistryAPI, audit.WithBuilderMeterProvider(mp)),
+		limiter: audit.NewRefusalLimiter(logger.Slog(), ComponentRegistryAPI, audit.WithRefusalMeterProvider(mp)),
 		logger:  logger.Slog(),
 	}
+}
+
+// Close writes the summaries of the refusal windows still open. Refusals
+// after Close are not written.
+func (rec *Recorder) Close() error {
+	return rec.limiter.Close()
 }
 
 // requestEvent is what the audit middleware observed about one request.
@@ -61,7 +70,25 @@ func (rec *Recorder) logRequest(r *http.Request, e requestEvent) {
 		rec.warnNotBuilt(ctx, e.eventType, err)
 		return
 	}
-	audit.LogEvents(ctx, rec.logger, events)
+	rec.limiter.LogEvents(ctx, events)
+}
+
+// logRefusal writes ref through the refusal limiter.
+func (rec *Recorder) logRefusal(r *http.Request, ref refusal) {
+	ctx := r.Context()
+	if ref.target.Type == "" {
+		ref.target = endpointTarget(r)
+	}
+	opts := []audit.EventOption{audit.WithActor(ref.actor), audit.WithReason(ref.reason)}
+	if len(ref.extra) > 0 {
+		opts = append(opts, audit.WithExtra(ref.extra))
+	}
+	events, err := rec.builder.NewRefusal(ctx, ref.eventType, ref.target, opts...)
+	if err != nil {
+		rec.warnNotBuilt(ctx, ref.eventType, err)
+		return
+	}
+	rec.limiter.LogEvents(ctx, events)
 }
 
 func (rec *Recorder) warnNotBuilt(ctx context.Context, eventType string, err error) {

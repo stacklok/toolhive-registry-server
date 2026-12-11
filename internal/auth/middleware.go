@@ -11,7 +11,10 @@ import (
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/stacklok/toolhive-core/audit"
 	"github.com/stacklok/toolhive/pkg/auth"
+
+	auditmw "github.com/stacklok/toolhive-registry-server/internal/audit"
 )
 
 // errAllProvidersFailed indicates all providers failed during sequential fallback
@@ -124,6 +127,11 @@ func (m *multiProviderMiddleware) Middleware(next http.Handler) http.Handler {
 				"error", err,
 				"remote_addr", r.RemoteAddr,
 				"path", r.URL.Path)
+			reason := auditmw.ReasonInvalidToken
+			if r.Header.Get("Authorization") == "" {
+				reason = auditmw.ReasonMissingToken
+			}
+			auditmw.MarkAuthenticationRefusal(r.Context(), reason, audit.Target{})
 			m.writeError(w, http.StatusUnauthorized, errorCodeInvalidRequest, "missing or malformed authorization header")
 			return
 		}
@@ -134,6 +142,7 @@ func (m *multiProviderMiddleware) Middleware(next http.Handler) http.Handler {
 				"error", result.Error,
 				"remote_addr", r.RemoteAddr,
 				"path", r.URL.Path)
+			auditmw.MarkAuthenticationRefusal(r.Context(), auditmw.ReasonInvalidToken, audit.Target{})
 			m.writeError(w, http.StatusUnauthorized, errorCodeInvalidToken, "token validation failed")
 			return
 		}

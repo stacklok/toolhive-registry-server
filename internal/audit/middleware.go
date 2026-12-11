@@ -15,7 +15,8 @@ import (
 // Middleware returns HTTP middleware that records an audit event for each
 // request to an audited route. It must be installed after authentication, so
 // the request context carries the caller's audit.Actor. A request with no
-// actor is served and not recorded.
+// actor is served and not recorded. A request a check below it marked as
+// refused (see MarkAuthorizationRefusal) is recorded as that refusal instead.
 //
 // When cfg is nil or disabled, or rec is nil, the middleware is a no-op
 // pass-through.
@@ -27,9 +28,9 @@ func Middleware(cfg *config.AuditConfig, rec *Recorder) func(http.Handler) http.
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 
+			state, r := withRequestState(r)
 			// Inject a mutable carrier so Audited* wrappers can record RouteInfo.
-			ctx := newRouteInfoCarrier(r.Context())
-			r = r.WithContext(ctx)
+			r = r.WithContext(newRouteInfoCarrier(r.Context()))
 
 			var reqBody []byte
 			if cfg.IncludeRequestData && isMutating(r.Method) {
@@ -39,6 +40,12 @@ func Middleware(cfg *config.AuditConfig, rec *Recorder) func(http.Handler) http.
 			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 			next.ServeHTTP(ww, r)
 
+			if ref, ok := state.takeRefusal(); ok {
+				if isEventAllowed(ref.eventType, cfg.EventTypes, cfg.ExcludeEventTypes) {
+					rec.logRefusal(r, ref)
+				}
+				return
+			}
 			// Routes without an Audited* wrapper are not audited.
 			info := RouteInfoFromContext(r.Context())
 			if info == nil {
@@ -56,6 +63,9 @@ func Middleware(cfg *config.AuditConfig, rec *Recorder) func(http.Handler) http.
 			if info.MutationCommitted {
 				extra["mutation_committed"] = true
 			}
+			if _, ok := audit.ActorFromContext(r.Context()); ok {
+				state.setRecorded()
+			}
 			rec.logRequest(r, requestEvent{
 				eventType: eventType, status: ww.Status(), target: info.Target, payload: reqBody, extra: extra,
 			})
@@ -63,26 +73,35 @@ func Middleware(cfg *config.AuditConfig, rec *Recorder) func(http.Handler) http.
 	}
 }
 
-// AuthFailureMiddleware returns HTTP middleware that emits audit events for
-// authentication failures (HTTP 401). It must be installed BEFORE the auth
-// middleware so it can observe auth rejections.
+// RefusalMiddleware returns HTTP middleware that records the requests
+// authentication refused. It must be installed before authentication, which
+// marks its refusals with MarkAuthenticationRefusal; a 401 nothing marked is
+// recorded with reason unauthenticated. Each is an anonymous refusal of type
+// registry.request.authenticate, written through the recorder's refusal
+// limiter. Public routes (health, readiness, etc.) should be excluded at the
+// routing level.
 //
-// When cfg is nil or disabled, the middleware is a no-op pass-through.
-// This middleware should only be applied to routes that require authentication;
-// public routes (health, readiness, etc.) should be excluded at the routing level.
-func AuthFailureMiddleware(cfg *config.AuditConfig, logger *Logger) func(http.Handler) http.Handler {
+// When cfg is nil or disabled, or rec is nil, the middleware is a no-op
+// pass-through.
+func RefusalMiddleware(cfg *config.AuditConfig, rec *Recorder) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
-		if cfg == nil || !cfg.Enabled || logger == nil {
+		if cfg == nil || !cfg.Enabled || rec == nil {
 			return next
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			state, r := withRequestState(r)
 			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 			next.ServeHTTP(ww, r)
 
-			if ww.Status() == http.StatusUnauthorized {
-				if isEventAllowed(EventAuthUnauthenticated, cfg.EventTypes, cfg.ExcludeEventTypes) {
-					emitAuthFailureEvent(r, logger)
+			ref, ok := state.takeRefusal()
+			if !ok {
+				if ww.Status() != http.StatusUnauthorized || state.isRecorded() {
+					return
 				}
+				ref = refusal{eventType: EventRequestAuthenticate, reason: reasonUnauthenticated, actor: audit.NewAnonymousActor()}
+			}
+			if isEventAllowed(ref.eventType, cfg.EventTypes, cfg.ExcludeEventTypes) {
+				rec.logRefusal(r, ref)
 			}
 		})
 	}
@@ -133,30 +152,4 @@ func captureRequestBody(r *http.Request, maxSize int) []byte {
 	// Restore the body: captured prefix + remaining original body (streamed lazily).
 	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(buf), r.Body))
 	return buf
-}
-
-// emitAuthFailureEvent builds an audit event for a failed authentication attempt.
-func emitAuthFailureEvent(r *http.Request, logger *Logger) {
-	source := SourceFromRequest(r)
-
-	target := map[string]string{
-		targetFieldMethod: r.Method,
-		targetFieldPath:   r.URL.Path,
-	}
-
-	event := audit.NewAuditEvent(
-		EventAuthUnauthenticated,
-		source,
-		audit.OutcomeDenied,
-		map[string]string{"identity": "unknown"},
-		ComponentRegistryAPI,
-	).WithTarget(target)
-
-	if reqID := RequestID(r.Context()); reqID != "" {
-		event.Metadata.Extra = map[string]any{
-			"request_id": reqID,
-		}
-	}
-
-	event.LogTo(r.Context(), logger.Slog(), audit.LevelAudit)
 }

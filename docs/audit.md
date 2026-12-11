@@ -50,7 +50,8 @@ lost audit events.
 Every event is built by the toolhive-core event builder and passes its
 conformance checks (`audittest.Checker`). A request to an audited route writes
 one event after the response, with the route's event type, the outcome of the
-response, and the caller from `subjects`.
+response, and the caller from `subjects`. A request refused before it ran
+writes a refusal event instead (see [Refusals](#refusals)).
 
 ### Event types
 
@@ -69,6 +70,41 @@ keep matching:
 A `PUT` that creates a source or registry is a `*.create`, and one that
 changes an existing one a `*.update`. A failed `PUT` is a `*.create` when the
 resource did not exist before the call.
+
+### Refusals
+
+A request the server refuses before it runs writes a refusal event instead
+of its request event:
+
+| Event type | When | `subjects` | `metadata.extra.reason` |
+|------------|------|------------|-------------------------|
+| `registry.request.authenticate` | Authentication refused the request (401). | `principal_kind: anonymous`, no `user_id`. | `missing_token` (no bearer token), `invalid_token` (malformed or failed validation), or `unauthenticated`. |
+| `registry.request.authorize` | A role check refused a verified caller (403). | The caller. | `forbidden` |
+
+A refusal's outcome is `denied`, its `target` is the request's `method` and
+`path` (type `endpoint`, id `<METHOD> <path>`), and its `source` is the
+server's own host (type `local`): a refusal never records the client's
+address or claims, since behind a proxy they would not tell callers apart.
+`metadata.extra.request_id` joins it to the access log, which holds them.
+
+Any caller can cause a refusal, so refusals are bounded on each replica:
+
+- A verified caller's refusals are written once per caller, event type,
+  reason and target in a one-minute window. When the window closes, one
+  summary event with the same type, caller and target records the rest in
+  `metadata.extra.suppressed`.
+- Anonymous refusals share a budget of 100 lines a minute, the overflow
+  summary included. Past it, one `audit.anonymous_refusal.overflow` event
+  counts the rest in `metadata.extra.suppressed` and, per event type, in
+  `metadata.extra.suppressed_by_type`.
+- On shutdown, once the server has drained, the summaries of the windows
+  still open are written.
+
+The `stacklok.audit.refusals` counter (attributes `type` and `recorded`)
+counts every refusal, written or not. A 403 a handler returns after the
+request reached the store, such as a registry the caller's claims do not
+reach, is not a refusal: it is the request's own event, with outcome
+`denied` and reason `forbidden`, written every time.
 
 ### Subjects
 

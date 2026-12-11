@@ -1,0 +1,139 @@
+package audit
+
+import (
+	"context"
+	"net/http"
+	"sync"
+
+	"github.com/stacklok/toolhive-core/audit"
+)
+
+// Event types of refusals: requests the server refused before they ran.
+const (
+	// EventRequestAuthenticate is a request refused because its caller was
+	// not authenticated. Its actor is anonymous.
+	EventRequestAuthenticate = "registry.request.authenticate"
+	// EventRequestAuthorize is a request by a verified caller refused by an
+	// authorization check.
+	EventRequestAuthorize = "registry.request.authorize"
+)
+
+// Reasons of refusals.
+const (
+	// ReasonMissingToken is a request with no bearer token.
+	ReasonMissingToken = "missing_token"
+	// ReasonInvalidToken is a request whose bearer token is malformed or
+	// failed validation.
+	ReasonInvalidToken = "invalid_token"
+	// ReasonForbidden is a caller without the role a route requires.
+	ReasonForbidden = reasonForbidden
+)
+
+// refusal is a request the server refused before it ran, marked where it was
+// refused.
+type refusal struct {
+	eventType string
+	reason    string
+	actor     audit.Actor
+	target    audit.Target
+	extra     map[string]any
+}
+
+// requestState is the audit state of one request. The outermost audit
+// middleware installs it, and the code it wraps records into it, so the
+// middleware sees what was recorded below it after the request returns.
+type requestState struct {
+	mu       sync.Mutex
+	refusal  *refusal
+	recorded bool
+}
+
+type requestStateKey struct{}
+
+// withRequestState returns r with a request state, reusing the one an outer
+// audit middleware installed.
+func withRequestState(r *http.Request) (*requestState, *http.Request) {
+	if state := stateFromContext(r.Context()); state != nil {
+		return state, r
+	}
+	state := &requestState{}
+	return state, r.WithContext(context.WithValue(r.Context(), requestStateKey{}, state))
+}
+
+func stateFromContext(ctx context.Context) *requestState {
+	state, _ := ctx.Value(requestStateKey{}).(*requestState)
+	return state
+}
+
+// mark records ref as the request's refusal, unless one is already marked.
+func (s *requestState) mark(ref refusal) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refusal == nil {
+		s.refusal = &ref
+	}
+}
+
+// takeRefusal returns the marked refusal if no audit middleware has recorded
+// the request yet, and marks the request recorded.
+func (s *requestState) takeRefusal() (refusal, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refusal == nil || s.recorded {
+		return refusal{}, false
+	}
+	s.recorded = true
+	return *s.refusal, true
+}
+
+// setRecorded marks that an audit middleware recorded the request.
+func (s *requestState) setRecorded() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recorded = true
+}
+
+// isRecorded reports whether an audit middleware recorded the request.
+func (s *requestState) isRecorded() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recorded
+}
+
+// MarkAuthenticationRefusal marks the request as refused because its caller
+// was not authenticated, for reason. Its event has an anonymous actor and
+// target, or, when target is the zero Target, the request's method and path.
+// It is a no-op when audit is off.
+func MarkAuthenticationRefusal(ctx context.Context, reason string, target audit.Target) {
+	if state := stateFromContext(ctx); state != nil {
+		state.mark(refusal{
+			eventType: EventRequestAuthenticate, reason: reason, actor: audit.NewAnonymousActor(), target: target,
+		})
+	}
+}
+
+// MarkAuthorizationRefusal marks the request as refused by an authorization
+// check of the caller in ctx, for reason. extra is added to the event's
+// metadata.extra. A request with no verified caller is an authentication
+// refusal instead. It is a no-op when audit is off.
+func MarkAuthorizationRefusal(ctx context.Context, reason string, target audit.Target, extra map[string]any) {
+	state := stateFromContext(ctx)
+	if state == nil {
+		return
+	}
+	actor, ok := audit.ActorFromContext(ctx)
+	if !ok || actor.Kind() == audit.PrincipalKindAnonymous {
+		MarkAuthenticationRefusal(ctx, reason, target)
+		return
+	}
+	state.mark(refusal{eventType: EventRequestAuthorize, reason: reason, actor: actor, target: target, extra: extra})
+}
+
+// endpointTarget is the target of a refusal no route resolved: the request's
+// method and path.
+func endpointTarget(r *http.Request) audit.Target {
+	return audit.Target{
+		Type: targetTypeEndpoint, ID: r.Method + " " + r.URL.Path,
+		Extra: map[string]string{targetFieldMethod: r.Method, targetFieldPath: r.URL.Path},
+	}
+}
