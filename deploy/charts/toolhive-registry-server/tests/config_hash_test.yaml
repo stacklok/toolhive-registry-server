@@ -1,0 +1,50 @@
+suite: config-hash annotation follows the rendered config.yaml
+templates:
+  - templates/deployment.yaml
+release:
+  name: rel
+# The annotation is the SHA-256 of the rendered config.yaml. These pins move
+# whenever the default `config` changes; each pin differing from the others is
+# the property under test.
+tests:
+  - it: "TestConfigHash_FollowsGlobalPostgres: no global.postgres pins the default hash"
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["toolhive.stacklok.dev/config-hash"]
+          value: 3fb22c89075f6f81b082815942537030fe67fae794ddaee186f7c2db16199e5
+
+  - it: "TestConfigHash_FollowsGlobalPostgres: global.postgres.host db-a pins its own hash"
+    set:
+      global.postgres.host: db-a
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["toolhive.stacklok.dev/config-hash"]
+          value: 4e864cd16e2fb009cde14943e15a0a4f01ea1b0961c8e174a7f5e84084cef11
+
+  - it: "TestConfigHash_FollowsGlobalPostgres: global.postgres.host db-b pins a hash unlike db-a's"
+    set:
+      global.postgres.host: db-b
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["toolhive.stacklok.dev/config-hash"]
+          value: dd716ad7d116aee954ed8366d4d2f342284310297dcbc16b58d527ea8c73496
+
+  - it: "TestConfigHash_FollowsOverrides: a configOverrides change pins a hash unlike the default"
+    set:
+      configOverrides: |
+        database:
+          user: other_user
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["toolhive.stacklok.dev/config-hash"]
+          value: cf4f93322c6bac52c99421d51890fdafaa3038043ecc009db4480d39206d7b8
+
+  - it: "TestConfigHash_FollowsOverrides: a configOverrides that turns audit off pins a hash unlike the default"
+    set:
+      configOverrides: |
+        audit:
+          enabled: false
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["toolhive.stacklok.dev/config-hash"]
+          value: bb892ba94b6dc037e17ba7edc962b643aeb56a4c5c02f40d10d88e238c65624
