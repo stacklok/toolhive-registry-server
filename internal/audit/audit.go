@@ -5,6 +5,7 @@ package audit
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/stacklok/toolhive-core/audit"
@@ -85,14 +86,27 @@ const (
 	EventUserInfo            = "user.info"
 )
 
-// Event types for audit logging — security events.
-const (
-	// EventAuthUnauthenticated is emitted when a request fails authentication
-	// (HTTP 401). Captured by the pre-auth middleware so that auth failures
-	// are visible to SIEM systems even though the post-auth audit middleware
-	// never fires for rejected requests.
-	EventAuthUnauthenticated = "auth.unauthenticated"
-)
+// legacyEventTypes are the request event types the server shipped before
+// event types took the <area>.<resource>.<verb> form. They are never renamed,
+// because eventTypes and excludeEventTypes filters and SIEM rules match on
+// them.
+var legacyEventTypes = []string{
+	EventServerList, EventServerVersionsList, EventServerVersionRead,
+	EventSkillList, EventSkillRead, EventSkillVersionsList, EventSkillVersionRead,
+	EventPluginList, EventPluginRead, EventPluginVersionsList, EventPluginVersionRead,
+	EventSourceCreate, EventSourceUpdate, EventSourceDelete,
+	EventRegistryCreate, EventRegistryUpdate, EventRegistryDelete,
+	EventEntryPublish, EventEntryDelete, EventEntryClaims,
+	EventSourceList, EventSourceRead, EventSourceEntriesList,
+	EventRegistryList, EventRegistryRead, EventRegistryEntriesList,
+	EventEntryClaimsRead, EventUserInfo,
+}
+
+// LegacyEventTypes returns the shipped event types that predate the
+// <area>.<resource>.<verb> form, for the conformance checker's legacy list.
+func LegacyEventTypes() []string {
+	return slices.Clone(legacyEventTypes)
+}
 
 // OutcomeFromStatus maps an HTTP status code to an audit outcome string.
 func OutcomeFromStatus(status int) string {
@@ -105,6 +119,37 @@ func OutcomeFromStatus(status int) string {
 		return audit.OutcomeFailure
 	default:
 		return audit.OutcomeError
+	}
+}
+
+// Reasons recorded in metadata.extra.reason.
+const (
+	reasonInvalidRequest  = "invalid_request"
+	reasonUnauthenticated = "unauthenticated"
+	reasonForbidden       = "forbidden"
+	reasonNotFound        = "not_found"
+	reasonConflict        = "conflict"
+	reasonRateLimited     = "rate_limited"
+)
+
+// reasonFromStatus returns the reason for a client error status, or "" when
+// the status has none.
+func reasonFromStatus(status int) string {
+	switch status {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return reasonInvalidRequest
+	case http.StatusUnauthorized:
+		return reasonUnauthenticated
+	case http.StatusForbidden:
+		return reasonForbidden
+	case http.StatusNotFound:
+		return reasonNotFound
+	case http.StatusConflict:
+		return reasonConflict
+	case http.StatusTooManyRequests:
+		return reasonRateLimited
+	default:
+		return ""
 	}
 }
 

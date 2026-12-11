@@ -159,6 +159,37 @@ Additional public paths can be configured using the `publicPaths` option.
 | `authTokenFile` | No | Path to bearer token file for authenticating to OIDC/JWKS endpoints |
 | `introspectionUrl` | No | Token introspection endpoint (RFC 7662) for opaque tokens |
 | `allowPrivateIP` | No | Allow OIDC endpoints on private IP addresses (required for in-cluster Kubernetes) |
+| `subjectClaim` | No | Token claim that holds the caller's stable id, recorded as `subjects.user_id` in audit events (default `sub`). An empty value, or one with surrounding whitespace, is rejected. See [Subject claim](#subject-claim). |
+
+### Subject Claim
+
+Audit events identify the caller by `subjects.user_id`, which should be a
+stable id the identity provider assigns, not a value that can change, such as
+an email address. By default it is the token's `sub`. When a provider's
+access tokens carry the stable id in another claim, name it in
+`subjectClaim`:
+
+```yaml
+- name: company-sso
+  issuerUrl: https://auth.company.com
+  audience: api://toolhive-registry
+  subjectClaim: uid  # the claim that holds the user's id
+```
+
+The subject claim is used for audit events only; authorization and the
+access log keep using `sub`.
+
+A valid token from that provider whose subject claim is missing, empty or not
+a string, such as a client-credentials token or a Kubernetes service account
+token, is still accepted. Its audit events record it as a service account:
+`principal_kind` is `service_account`, `user_id` is the first of the token's
+`sub`, `azp`, `cid` and `client_id` it carries, and `subjects.actor_fallback`
+names that claim. If every user shows up this way, the provider's
+`subjectClaim` names a claim its tokens do not carry.
+
+A valid token with none of these claims is accepted too, but no audit event
+can name its caller: the server logs a warning and counts each such event on
+the `stacklok.audit.event.errors` counter with reason `no_actor`.
 
 ### Kubernetes Provider
 

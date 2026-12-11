@@ -58,8 +58,11 @@ const (
 	ListEntries = "list-entries"
 )
 
-// MutationResult identifies a persisted mutation even if follow-up work failed.
-// HTTP failure is not proof of rollback. This contains no identity or payload.
+// MutationResult identifies the mutation a request attempted. Committed is true
+// for a persisted mutation, even if follow-up work failed: HTTP failure is not
+// proof of rollback. It is false for an attempt the backend refused, so a host
+// can still tell a failed create from a failed update. This contains no
+// identity or payload.
 type MutationResult struct {
 	Operation  Operation
 	AuditEvent string
@@ -69,9 +72,11 @@ type MutationResult struct {
 type mutationObserverKey struct{}
 
 // WithMutationObserver lets host decorators observe the actual create/update
-// outcome, including partial commits. The callback is synchronous, at most once
-// per request, and only called for a known committed mutation, before writing HTTP.
-// It must not panic or retry the mutation. Hosts own all auditing and attribution.
+// outcome, including partial commits and attempts the backend refused. The
+// callback is synchronous, at most once per request, and called before writing
+// HTTP once the backend has been asked to mutate; a request rejected before
+// that, such as one with a malformed body, is not observed. It must not panic
+// or retry the mutation. Hosts own all auditing and attribution.
 func WithMutationObserver(ctx context.Context, observe func(MutationResult)) context.Context {
 	return context.WithValue(ctx, mutationObserverKey{}, observe)
 }
@@ -156,7 +161,7 @@ func AdminRouter(operations AdminOperations, options AdminOptions) (http.Handler
 	return r, nil
 }
 
-func observeMutation(r *http.Request, route RouteDescriptor, operation Operation) {
+func observeMutation(r *http.Request, route RouteDescriptor, operation Operation, committed bool) {
 	event := route.AuditEvent
 	if operation == Create {
 		event = route.AuditCreateEvent
@@ -165,7 +170,7 @@ func observeMutation(r *http.Request, route RouteDescriptor, operation Operation
 		event = route.AuditUpdateEvent
 	}
 	if observe, ok := r.Context().Value(mutationObserverKey{}).(func(MutationResult)); ok && observe != nil {
-		observe(MutationResult{Operation: operation, AuditEvent: event, Committed: true})
+		observe(MutationResult{Operation: operation, AuditEvent: event, Committed: committed})
 	}
 }
 

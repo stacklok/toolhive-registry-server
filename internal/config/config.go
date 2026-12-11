@@ -472,6 +472,24 @@ type OAuthProviderConfig struct {
 	// Required when the OAuth provider (e.g., Kubernetes API server) is running on a private network
 	// Example: Set to true when using https://kubernetes.default.svc as the issuer URL
 	AllowPrivateIP bool `yaml:"allowPrivateIP,omitempty"`
+
+	// SubjectClaim names the token claim that holds the stable id of the
+	// caller, which audit events record as subjects.user_id. Defaults to
+	// "sub". An empty string set explicitly, or a value with surrounding
+	// whitespace, is rejected.
+	SubjectClaim *string `yaml:"subjectClaim,omitempty"`
+}
+
+// DefaultSubjectClaim is the subject claim of a provider that sets none.
+const DefaultSubjectClaim = "sub"
+
+// GetSubjectClaim returns the provider's subject claim, or
+// DefaultSubjectClaim when it sets none.
+func (p *OAuthProviderConfig) GetSubjectClaim() string {
+	if p.SubjectClaim == nil {
+		return DefaultSubjectClaim
+	}
+	return *p.SubjectClaim
 }
 
 // GetClientSecret returns the client secret by reading from the file specified in ClientSecretFile.
@@ -517,6 +535,18 @@ func (p *OAuthProviderConfig) validateProvider(index int, insecureAllowHTTP bool
 
 	if p.Audience == "" {
 		return fmt.Errorf("auth.oauth.providers[%d].audience is required", index)
+	}
+
+	if p.SubjectClaim != nil {
+		claim := *p.SubjectClaim
+		if strings.TrimSpace(claim) == "" {
+			return fmt.Errorf("auth.oauth.providers[%d].subjectClaim must not be empty; omit it to use %q",
+				index, DefaultSubjectClaim)
+		}
+		if strings.TrimSpace(claim) != claim {
+			return fmt.Errorf("auth.oauth.providers[%d].subjectClaim %q has surrounding whitespace; use %q",
+				index, claim, strings.TrimSpace(claim))
+		}
 	}
 
 	return nil

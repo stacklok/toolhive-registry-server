@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/stacklok/toolhive-core/audit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -53,6 +54,17 @@ func testIdentity(r *http.Request) (cedar.Identity, bool) {
 		return cedar.Identity{Anonymous: true}, true
 	}
 	return cedar.Identity{Issuer: testIssuer, Subject: user, Claims: map[string]any{"iss": testIssuer, "sub": user}}, true
+}
+
+// testActor stores the audit actor of the caller X-Test-User names, as
+// authentication does; an anonymous caller has none.
+func testActor(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user := r.Header.Get(testUserHeader); user != "" {
+			r = r.WithContext(audit.ContextWithActor(r.Context(), audit.NewUserActor(user, testIssuer)))
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func newTestAuthorizer(t *testing.T) *cedar.Authorizer {
@@ -356,7 +368,7 @@ func newAuditedCedarServer(
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = logger.Close() })
 	server, err := api.NewCedarServer(publicServerPages(), newTestAdmin(sources), newTestAuthorizer(t),
-		api.WithMiddlewares(auditmw.Middleware(&config.AuditConfig{Enabled: true}, logger)))
+		api.WithMiddlewares(testActor, auditmw.Middleware(&config.AuditConfig{Enabled: true}, auditmw.NewRecorder(logger, nil))))
 	require.NoError(t, err)
 	return server, func() []map[string]any {
 		require.NoError(t, logger.Close())
@@ -384,6 +396,11 @@ func TestNewCedarServer_AuditsAdminUpsertFromMutationResult(t *testing.T) {
 		{name: "post-commit failure is still a committed create", path: "/v1/sources/new",
 			createErr:  &catalog.PostCommitError{Cause: context.DeadlineExceeded},
 			wantStatus: http.StatusServiceUnavailable, wantEvent: "source.create", wantCommitted: true},
+		// The create was attempted and failed: the event is the create, not
+		// marked committed.
+		{name: "failed create is still a create", path: "/v1/sources/new",
+			createErr:  persistence.ErrInvalid,
+			wantStatus: http.StatusBadRequest, wantEvent: "source.create"},
 	}
 
 	for _, tt := range tests {
@@ -400,7 +417,11 @@ func TestNewCedarServer_AuditsAdminUpsertFromMutationResult(t *testing.T) {
 			require.Len(t, logged, 1)
 			assert.Equal(t, tt.wantEvent, logged[0]["type"])
 			extra := eventExtra(t, logged[0])
-			assert.Equal(t, tt.wantCommitted, extra["mutation_committed"])
+			if tt.wantCommitted {
+				assert.Equal(t, true, extra["mutation_committed"])
+			} else {
+				assert.NotContains(t, extra, "mutation_committed")
+			}
 			target := logged[0]["target"].(map[string]any)
 			assert.Equal(t, "source", target["resource_type"])
 		})
@@ -431,13 +452,15 @@ func TestNewCedarServer_AuditsDeniedConsumerRead(t *testing.T) {
 	t.Parallel()
 	server, events := newAuditedCedarServer(t, newFakeSources())
 
-	rec := doRequest(server, http.MethodGet, "/registry/private/v0.1/servers", "", "")
+	rec := doRequest(server, http.MethodGet, "/registry/private/v0.1/servers", "reader", "")
 	require.Equal(t, http.StatusForbidden, rec.Code)
-	rec = doRequest(server, http.MethodGet, "/registry/public/v0.1/servers", "", "")
+	rec = doRequest(server, http.MethodGet, "/registry/public/v0.1/servers", "reader", "")
 	require.Equal(t, http.StatusOK, rec.Code)
+	rec = doRequest(server, http.MethodGet, "/registry/public/v0.1/servers", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, "an anonymous read is served")
 
 	logged := events()
-	require.Len(t, logged, 2)
+	require.Len(t, logged, 2, "an anonymous read has no actor and is not audited")
 	for i, want := range []struct{ registry, outcome string }{{"private", "denied"}, {"public", "success"}} {
 		assert.Equal(t, "server.list", logged[i]["type"])
 		assert.Equal(t, want.outcome, logged[i]["outcome"])

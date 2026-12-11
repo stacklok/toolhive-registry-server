@@ -3172,3 +3172,65 @@ func TestValidateStorageConfigRejectsPasswordWithDynamicAuth(t *testing.T) {
 		})
 	}
 }
+
+// TestOAuthProviderSubjectClaim tests that subjectClaim defaults to sub and
+// that an explicit empty value is rejected.
+func TestOAuthProviderSubjectClaim(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		field     string
+		wantClaim string
+		wantErr   string
+	}{
+		{name: "unset defaults to sub", wantClaim: "sub"},
+		{name: "set is kept", field: "\n        subjectClaim: uid", wantClaim: "uid"},
+		{name: "explicit empty is rejected", field: "\n        subjectClaim: \"\"",
+			wantErr: "auth.oauth.providers[0].subjectClaim must not be empty"},
+		{name: "blank is rejected", field: "\n        subjectClaim: \"  \"",
+			wantErr: "auth.oauth.providers[0].subjectClaim must not be empty"},
+		{name: "surrounding whitespace is rejected", field: "\n        subjectClaim: \" uid \"",
+			wantErr: `auth.oauth.providers[0].subjectClaim " uid " has surrounding whitespace`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			yaml := `sources:
+  - name: test-registry
+    file:
+      path: /data/registry.json
+    syncPolicy:
+      interval: "30m"
+registries:
+  - name: default
+    sources: ["test-registry"]
+database:
+  host: localhost
+  port: 5432
+  user: testuser
+  database: testdb
+auth:
+  mode: oauth
+  oauth:
+    providers:
+      - name: idp
+        issuerUrl: https://idp.example.com
+        audience: registry` + tt.field
+
+			configPath := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(configPath, []byte(yaml), 0600))
+
+			cfg, err := LoadConfig(WithConfigPath(configPath))
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, cfg.Auth.OAuth.Providers, 1)
+			assert.Equal(t, tt.wantClaim, cfg.Auth.OAuth.Providers[0].GetSubjectClaim())
+		})
+	}
+}
