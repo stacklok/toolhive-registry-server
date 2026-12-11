@@ -1,0 +1,80 @@
+suite: config.yaml turns audit logging on by default
+templates:
+  - templates/configmap.yaml
+release:
+  name: rel
+tests:
+  - it: "TestAudit_AbsentEnablesAudit: with no audit values config.yaml has audit enabled"
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^audit:\n  enabled: true\nauth:'
+
+  - it: "TestAudit_AbsentEnablesAudit: config.audit null renders audit enabled"
+    set:
+      config.audit: null
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^audit:\n  enabled: true\nauth:'
+
+  - it: "TestAudit_AbsentEnablesAudit: config.audit {} renders audit enabled"
+    set:
+      config.audit: {}
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^audit:\n  enabled: true\nauth:'
+
+  - it: "TestAudit_AbsentEnablesAudit: a configOverrides audit null renders audit enabled"
+    set:
+      configOverrides: "audit: null"
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^audit:\n  enabled: true\nauth:'
+
+  - it: "TestAudit_BlockWithoutEnabledDefaultsOn: an audit block without enabled renders enabled and keeps its keys"
+    set:
+      config.audit.excludeEventTypes:
+        - server.list
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^audit:\n  enabled: true\n  excludeEventTypes:\n  - server\.list\nauth:'
+
+  - it: "TestAudit_BlockWithoutEnabledDefaultsOn: an audit block from configOverrides without enabled renders enabled"
+    set:
+      configOverrides: |
+        audit:
+          excludeEventTypes: [server.list]
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^audit:\n  enabled: true\n  excludeEventTypes:\n  - server\.list\nauth:'
+
+  - it: "TestAudit_ExplicitOffKept: config.audit.enabled false renders audit off"
+    set:
+      config.audit.enabled: false
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^audit:\n  enabled: false\nauth:'
+
+  - it: "TestAudit_ExplicitOffKept: a configOverrides audit enabled false turns audit off over config"
+    set:
+      config.audit.enabled: true
+      configOverrides: |
+        audit:
+          enabled: false
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^audit:\n  enabled: false\nauth:'
+
+  - it: "TestAudit_NonMapFails: an audit value that is not a map fails the render"
+    set:
+      config.audit: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "config.audit must be a map, got bool"

@@ -92,6 +92,44 @@ port externally too — there is no Ingress in this chart to preempt it. Set
 Kubernetes probes are unaffected, since kubelet reaches the container's port directly
 rather than through the Service.
 
+### Audit logging
+
+The chart turns audit logging on: when `config.audit` is absent, null, or has
+no `enabled` key, the rendered `config.yaml` carries `audit.enabled: true`, and
+the rest of the block is kept. Set `config.audit.enabled: false` to turn it off.
+The default applies after `configOverrides` is merged, so an override can set
+`audit.enabled` either way.
+
+The server writes no audit events while `config.auth.mode` is `anonymous`, the
+chart default, so a default install logs none until OAuth is configured.
+
+### Config overrides
+
+`config` holds static values. `configOverrides` takes a template string that
+the chart renders with `tpl` in its own context, parses as YAML, and deep-merges
+over `config`, so a parent chart can derive configuration from its own values.
+In a parent chart, `.Values` inside the template is this chart's values, which
+include the parent's `global` values:
+
+```yaml
+toolhive-registry-server:
+  configOverrides: |
+    auth:
+      oauth:
+        realm: {{ `{{ .Values.global.example.realm | quote }}` }}
+```
+
+Maps merge key by key, so the example sets `auth.oauth.realm` and keeps every
+other key under `auth`. A list replaces the list in `config`. `configOverrides`
+is one value: setting it in your own values replaces a template a parent chart
+sets, so copy the parent's template into yours when you need both. A template
+error, or a result that is not a YAML map, fails the render with a message
+naming `configOverrides`.
+
+The pods' `toolhive.stacklok.dev/config-hash` annotation hashes the rendered
+`config.yaml`, so a change that arrives through `configOverrides` or
+`global.postgres` rolls the pods.
+
 {{ template "chart.requirementsSection" . }}
 
 {{ template "chart.valuesSection" . }}

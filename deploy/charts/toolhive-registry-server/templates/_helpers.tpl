@@ -59,10 +59,11 @@ Create the name of the configmap for the registry server config
 {{- end }}
 
 {{/*
-Config file hash annotation for rolling updates
+Config file hash annotation for rolling updates. Hashes the rendered
+config.yaml, so a value the chart derives from outside `config` counts too.
 */}}
 {{- define "toolhive-registry-server.configHash" -}}
-{{- .Values.config | toYaml | sha256sum | trunc 63 }}
+{{- include "toolhive-registry-server.renderedConfig" . | sha256sum | trunc 63 }}
 {{- end }}
 
 {{/*

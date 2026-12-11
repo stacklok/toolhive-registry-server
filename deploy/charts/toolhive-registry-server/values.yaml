@@ -144,6 +144,10 @@ initContainers: []
 # See [Configuration](https://github.com/stacklok/toolhive-registry-server/blob/main/docs/configuration.md).
 # Supply database passwords through Secret-backed environment variables in
 # `extraEnv`, a PostgreSQL password file, or dynamic authentication.
+# Audit logging is on unless `config.audit.enabled` is `false`: an absent or
+# null `audit` block, or one without `enabled`, renders `enabled: true`. With
+# `auth.mode: anonymous`, the default, the server writes no audit events. See
+# [Audit logging](#audit-logging).
 
 config:
   # Sources configuration - at least one source must be configured
@@ -288,13 +292,21 @@ config:
 #   #   metrics:
 #   #     enabled: true
 #
-#   # Audit logging configuration (optional)
+#   # Audit logging (on by default; set enabled: false to turn it off)
 #   # audit:
 #   #   enabled: true
 #   #   logFile: /var/log/toolhive/audit.log
 #   #   excludeEventTypes:
 #   #     - source.list
 #   #     - registry.list
+
+# -- Template string rendered with `tpl` in this chart's context, parsed as YAML
+# and deep-merged over `config` to produce `config.yaml`: maps merge key by key,
+# and a list replaces the list. Lets a parent chart derive configuration from
+# values such as `.Values.global`. It is a single value, so setting it replaces
+# any template a parent chart sets. A template error, or a result that is not a
+# YAML map, fails the render. See [Config overrides](#config-overrides).
+configOverrides: ""
 
 # ==============================================================================
 # Additional Environment Variables

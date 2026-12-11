@@ -92,12 +92,51 @@ port externally too — there is no Ingress in this chart to preempt it. Set
 Kubernetes probes are unaffected, since kubelet reaches the container's port directly
 rather than through the Service.
 
+### Audit logging
+
+The chart turns audit logging on: when `config.audit` is absent, null, or has
+no `enabled` key, the rendered `config.yaml` carries `audit.enabled: true`, and
+the rest of the block is kept. Set `config.audit.enabled: false` to turn it off.
+The default applies after `configOverrides` is merged, so an override can set
+`audit.enabled` either way.
+
+The server writes no audit events while `config.auth.mode` is `anonymous`, the
+chart default, so a default install logs none until OAuth is configured.
+
+### Config overrides
+
+`config` holds static values. `configOverrides` takes a template string that
+the chart renders with `tpl` in its own context, parses as YAML, and deep-merges
+over `config`, so a parent chart can derive configuration from its own values.
+In a parent chart, `.Values` inside the template is this chart's values, which
+include the parent's `global` values:
+
+```yaml
+toolhive-registry-server:
+  configOverrides: |
+    auth:
+      oauth:
+        realm: {{ .Values.global.example.realm | quote }}
+```
+
+Maps merge key by key, so the example sets `auth.oauth.realm` and keeps every
+other key under `auth`. A list replaces the list in `config`. `configOverrides`
+is one value: setting it in your own values replaces a template a parent chart
+sets, so copy the parent's template into yours when you need both. A template
+error, or a result that is not a YAML map, fails the render with a message
+naming `configOverrides`.
+
+The pods' `toolhive.stacklok.dev/config-hash` annotation hashes the rendered
+`config.yaml`, so a change that arrives through `configOverrides` or
+`global.postgres` rolls the pods.
+
 ## Values
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | affinity | object | `{}` | Node and pod affinity rules for scheduling Registry Server pods. |
-| config | object | `{"auth":{"mode":"anonymous"},"database":{"database":"toolhive_registry","host":"","port":5432,"sslMode":"require","user":"thv_user"},"registries":[{"name":"default","sources":["toolhive"]}],"sources":[{"git":{"branch":"main","path":"pkg/catalog/toolhive/data/registry-upstream.json","repository":"https://github.com/stacklok/toolhive-catalog.git"},"name":"toolhive","syncPolicy":{"interval":"30m"}}]}` | Registry Server application configuration rendered as `config.yaml` in a Kubernetes ConfigMap. Accepts any valid Registry Server configuration field. See [Configuration](https://github.com/stacklok/toolhive-registry-server/blob/main/docs/configuration.md). Supply database passwords through Secret-backed environment variables in `extraEnv`, a PostgreSQL password file, or dynamic authentication. |
+| config | object | `{"auth":{"mode":"anonymous"},"database":{"database":"toolhive_registry","host":"","port":5432,"sslMode":"require","user":"thv_user"},"registries":[{"name":"default","sources":["toolhive"]}],"sources":[{"git":{"branch":"main","path":"pkg/catalog/toolhive/data/registry-upstream.json","repository":"https://github.com/stacklok/toolhive-catalog.git"},"name":"toolhive","syncPolicy":{"interval":"30m"}}]}` | Registry Server application configuration rendered as `config.yaml` in a Kubernetes ConfigMap. Accepts any valid Registry Server configuration field. See [Configuration](https://github.com/stacklok/toolhive-registry-server/blob/main/docs/configuration.md). Supply database passwords through Secret-backed environment variables in `extraEnv`, a PostgreSQL password file, or dynamic authentication. Audit logging is on unless `config.audit.enabled` is `false`: an absent or null `audit` block, or one without `enabled`, renders `enabled: true`. With `auth.mode: anonymous`, the default, the server writes no audit events. See [Audit logging](#audit-logging). |
+| configOverrides | string | `""` | Template string rendered with `tpl` in this chart's context, parsed as YAML and deep-merged over `config` to produce `config.yaml`: maps merge key by key, and a list replaces the list. Lets a parent chart derive configuration from values such as `.Values.global`. It is a single value, so setting it replaces any template a parent chart sets. A template error, or a result that is not a YAML map, fails the render. See [Config overrides](#config-overrides). |
 | extraEnv | list | `[]` | Additional environment variables for the Registry Server container. Use `valueFrom.secretKeyRef` to supply passwords from Kubernetes Secrets. |
 | extraEnvFrom | list | `[]` | ConfigMap or Secret references whose keys become environment variables in the Registry Server container. |
 | extraVolumeMounts | list | `[]` | Additional volume mounts for the Registry Server container, referencing volumes declared in `extraVolumes`. |
