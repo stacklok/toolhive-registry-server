@@ -2,7 +2,6 @@
 package main
 
 import (
-	"context"
 	"log/slog"
 	"os"
 	"strings"
@@ -10,11 +9,11 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/spf13/viper"
 	"github.com/stacklok/toolhive-core/logging"
-	"go.opentelemetry.io/otel/trace"
 	ctrl "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/stacklok/toolhive-registry-server/cmd/thv-registry-api/app"
 	"github.com/stacklok/toolhive-registry-server/internal/config"
+	"github.com/stacklok/toolhive-registry-server/internal/telemetry"
 )
 
 // getLogLevel parses the THV_REGISTRY_LOG_LEVEL environment variable and returns the corresponding slog.Level.
@@ -50,36 +49,10 @@ func getLogLevel() slog.Level {
 	}
 }
 
-// traceHandler wraps an slog.Handler to automatically inject OpenTelemetry
-// trace_id and span_id into every log record, enabling log-trace correlation.
-type traceHandler struct {
-	slog.Handler
-}
-
-func (h *traceHandler) Handle(ctx context.Context, r slog.Record) error {
-	span := trace.SpanFromContext(ctx)
-	if span.SpanContext().IsValid() {
-		r.AddAttrs(
-			slog.String("trace_id", span.SpanContext().TraceID().String()),
-			slog.String("span_id", span.SpanContext().SpanID().String()),
-		)
-	}
-	return h.Handler.Handle(ctx, r)
-}
-
-func (h *traceHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &traceHandler{Handler: h.Handler.WithAttrs(attrs)}
-}
-
-func (h *traceHandler) WithGroup(name string) slog.Handler {
-	return &traceHandler{Handler: h.Handler.WithGroup(name)}
-}
-
 func main() {
 	// Setup structured JSON logging using the shared toolhive-core logging package.
 	// Use stderr to keep stdout clean for commands that output data (e.g., version --format json).
-	baseHandler := logging.NewHandler(logging.WithLevel(getLogLevel()))
-	handler := &traceHandler{Handler: baseHandler}
+	handler := telemetry.NewTraceLogHandler(logging.NewHandler(logging.WithLevel(getLogLevel())))
 	logger := slog.New(handler)
 	slog.SetDefault(logger)
 

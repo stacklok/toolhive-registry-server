@@ -7,13 +7,13 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
 	"github.com/stacklok/toolhive-registry-server/internal/api"
+	auditmw "github.com/stacklok/toolhive-registry-server/internal/audit"
 	"github.com/stacklok/toolhive-registry-server/internal/auth"
 	"github.com/stacklok/toolhive-registry-server/internal/claims"
 	"github.com/stacklok/toolhive-registry-server/internal/service/mocks"
@@ -40,7 +40,7 @@ func serveLogged(
 	}
 	svc := mocks.NewMockRegistryService(gomock.NewController(t))
 	server, err := api.NewServer(svc, pages, api.WithManagedSourceIDs(managed),
-		api.WithMiddlewares(middleware.RequestID, identify))
+		api.WithMiddlewares(auditmw.RequestIDMiddleware, identify))
 	require.NoError(t, err)
 	rr := httptest.NewRecorder()
 	records := captureSlog(t, func() {

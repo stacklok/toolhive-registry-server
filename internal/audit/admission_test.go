@@ -3,18 +3,19 @@ package audit
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/stacklok/toolhive-core/audit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/stacklok/toolhive-registry-server/internal/config"
 )
 
 // readAuditLines parses every JSON line written to path.
@@ -51,13 +52,13 @@ func TestLogger_Admission(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			logFile := filepath.Join(t.TempDir(), "audit.log")
-			logger, err := NewLogger(logFile)
+			logger, err := NewLogger(slog.DiscardHandler, &config.AuditConfig{Enabled: true, LogFile: logFile}, nil)
 			require.NoError(t, err)
 
 			req := httptest.NewRequest(http.MethodGet, "/registry/main/v0.1/servers", nil)
 			req.RemoteAddr = "192.0.2.10:4242"
 			req.Header.Set("User-Agent", "thv-test/1.0")
-			req = req.WithContext(context.WithValue(req.Context(), middleware.RequestIDKey, "req-123"))
+			req = req.WithContext(audit.ContextWithRequestID(req.Context(), "req-123"))
 			logger.Admission(req.Context(), req, `https://idp.example|alice`, "catalog.read",
 				`Registry::View::"main"`, "sha256:abc", tt.decision)
 			require.NoError(t, logger.Close())

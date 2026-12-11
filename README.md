@@ -290,6 +290,7 @@ See the [ToolHive documentation](https://docs.stacklok.com/toolhive/) for the co
 - **[Database setup](docs/database.md)** - PostgreSQL setup and migrations
 - **[Authentication](docs/authentication.md)** - OAuth/OIDC security
 - **[Observability](docs/observability.md)** - OpenTelemetry tracing and metrics
+- **[Audit logging](docs/audit.md)** - Audit event output, request IDs and client claims
 - **[Registry sync](docs/registry-sync.md)** - How background sync works
 - **[Kubernetes deployment](docs/deployment-kubernetes.md)** - K8s deployment and HA
 - **[Docker deployment](docs/deployment-docker.md)** - Docker Compose setup

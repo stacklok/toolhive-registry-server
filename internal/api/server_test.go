@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,7 +15,9 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/stacklok/toolhive-registry-server/internal/api"
+	auditmw "github.com/stacklok/toolhive-registry-server/internal/audit"
 	"github.com/stacklok/toolhive-registry-server/internal/auth"
+	"github.com/stacklok/toolhive-registry-server/internal/config"
 	"github.com/stacklok/toolhive-registry-server/internal/service/mocks"
 	registryversions "github.com/stacklok/toolhive-registry-server/internal/versions"
 )
@@ -369,4 +372,40 @@ func TestLoggingMiddleware_ErrorStatus(t *testing.T) {
 	assert.Equal(t, "WARN", rec["level"])
 	assert.Equal(t, "user-1", rec["sub"])
 	assert.Equal(t, "Bob", rec["user"])
+}
+
+// TestLoggingMiddleware_UsesContextRequestID verifies the access log line
+// carries the request id its audit event and response carry.
+//
+//nolint:paralleltest,tparallel // mutates slog.Default()
+func TestLoggingMiddleware_UsesContextRequestID(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "audit.log")
+	auditCfg := &config.AuditConfig{Enabled: true, LogFile: logFile}
+	logger, err := auditmw.NewLogger(slog.DiscardHandler, auditCfg, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = logger.Close() })
+
+	svc := mocks.NewMockRegistryService(gomock.NewController(t))
+	server, err := api.NewServer(svc, stubPages{},
+		api.WithMiddlewares(auditmw.RequestIDMiddleware, api.LoggingMiddleware, auditmw.Middleware(auditCfg, logger)))
+	require.NoError(t, err)
+
+	rr := httptest.NewRecorder()
+	records := captureSlog(t, func() {
+		req := httptest.NewRequest(http.MethodGet, "/registry/main/v0.1/servers", nil)
+		req.Header.Set("X-Request-Id", "client-chosen")
+		server.ServeHTTP(rr, req)
+	})
+	require.Equal(t, http.StatusOK, rr.Code)
+	require.NoError(t, logger.Close())
+
+	id := rr.Header().Get(auditmw.RequestIDHeader)
+	require.NotEmpty(t, id)
+	assert.NotEqual(t, "client-chosen", id)
+	accessLog := recordsWith(records, "HTTP request")
+	require.Len(t, accessLog, 1)
+	assert.Equal(t, id, accessLog[0]["request_id"])
+	events := auditEvents(t, logFile)
+	require.Len(t, events, 1)
+	assert.Equal(t, id, eventExtra(t, events[0])["request_id"])
 }
