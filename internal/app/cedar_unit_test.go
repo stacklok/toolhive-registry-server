@@ -440,3 +440,60 @@ func TestScopedSources(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditDecision_RouteWithoutEventType(t *testing.T) {
+	t.Parallel()
+
+	engine, err := cedar.Parse([]byte(
+		`permit(principal, action == Registry::Action::"metadata.read", resource) when { principal.authenticated };`))
+	require.NoError(t, err)
+	authorizer, err := cedar.NewAuthorizer(engine, cedar.Options{Identity: cedarIdentity, OnDecision: auditDecision})
+	require.NoError(t, err)
+
+	logFile := filepath.Join(t.TempDir(), "audit.log")
+	cfg := &config.AuditConfig{Enabled: true, LogFile: logFile}
+	logger, err := auditmw.NewLogger(slog.DiscardHandler, cfg, nil)
+	require.NoError(t, err)
+	rec := auditmw.NewRecorder(logger, nil)
+
+	// /openapi.json is protected by Cedar but has no audit event type.
+	openAPI := authorizer.Protect(cedar.MetadataRead,
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	// The same route when the policy fails to evaluate.
+	failing := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		principal := cedar.AnonymousPrincipal
+		if _, ok := auth.ClaimsFromContext(r.Context())["sub"]; ok {
+			principal = cedar.PrincipalID("https://idp.example.com", "alice")
+		}
+		auditDecision(r, cedar.Decision{Principal: principal, Action: cedar.MetadataRead,
+			Resource: `Registry::Instance::"catalog"`, Revision: "sha256:feed", Err: cedar.ErrEvaluation})
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	anonymousAdmission := auth.WithAnonymousAdmission(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims := jwt.MapClaims{"iss": "https://idp.example.com", "sub": "alice"}
+			next.ServeHTTP(w, r.WithContext(auth.ContextWithVerifiedClaims(r.Context(), claims, "sub")))
+		})
+	}, config.AuthModeOAuth, true)
+	serve := func(route http.Handler, user bool) int {
+		req := httptest.NewRequest(http.MethodGet, "/openapi.json", nil)
+		if user {
+			req.Header.Set("Authorization", "Bearer token")
+		}
+		resp := httptest.NewRecorder()
+		auditmw.RefusalMiddleware(cfg, rec)(anonymousAdmission(auditmw.Middleware(cfg, rec)(route))).ServeHTTP(resp, req)
+		return resp.Code
+	}
+
+	require.Equal(t, http.StatusOK, serve(openAPI, true), "allowed")
+	require.Equal(t, http.StatusForbidden, serve(openAPI, false), "denied")
+	require.Equal(t, http.StatusServiceUnavailable, serve(failing, true), "evaluation error, verified caller")
+	require.Equal(t, http.StatusServiceUnavailable, serve(failing, false), "evaluation error, anonymous caller")
+	require.NoError(t, rec.Close())
+	require.NoError(t, logger.Close())
+
+	events := readJSONLines(t, logFile)
+	require.Len(t, events, 1, "only the deny is written; an allow or an evaluation error on the route writes nothing")
+	assert.Equal(t, auditmw.EventRequestAuthenticate, events[0]["type"])
+	assert.Equal(t, map[string]any{"type": "metadata.read", "id": `Registry::Instance::"catalog"`}, events[0]["target"])
+}

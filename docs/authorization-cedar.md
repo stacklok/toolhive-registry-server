@@ -226,6 +226,11 @@ is recorded on the request's own events, not as a separate event:
   anonymous caller that event has an anonymous actor, records the server's
   own host as source, and shares the anonymous budget.
 
+A route with no audit event type, such as `/openapi.json`, has no request
+event: an allow on it writes no event, and neither does an evaluation error,
+for a verified or an anonymous caller. A deny on it is still written as a
+refusal, with the Cedar action and resource as its target.
+
 Every event of a verified caller carries `subjects.cedar_principal`, the
 opaque principal id the policy evaluated, so an event can be joined to the
 decision. The events never contain tokens, claims or policy text. An allowed
