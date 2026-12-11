@@ -851,13 +851,14 @@ func buildAuditLogger(b *registryAppConfig) (logger, owned *auditmw.Logger, err 
 
 // buildAuditRecorder returns the recorder that builds the server's audit
 // events, or nil when audit is disabled. In anonymous mode, which verifies
-// no caller, it warns once that no audit events are written.
+// no caller, it warns once that only refusals are written.
 func buildAuditRecorder(b *registryAppConfig, auditLogger *auditmw.Logger) *auditmw.Recorder {
 	if auditLogger == nil {
 		return nil
 	}
 	if b.config.Auth != nil && b.config.Auth.Mode == config.AuthModeAnonymous {
-		auditLogger.Slog().Warn("Audit logging is enabled, but auth.mode is anonymous: no audit events are written")
+		auditLogger.Slog().Warn("Audit logging is enabled, but auth.mode is anonymous: no request events are written; " +
+			"refusals are still written, bounded by the anonymous budget")
 	}
 	return auditmw.NewRecorder(auditLogger, b.meterProvider)
 }

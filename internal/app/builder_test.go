@@ -529,7 +529,8 @@ func TestSecurityHeadersInDefaultMiddleware(t *testing.T) {
 func TestBuilder_AnonymousModeAuditWarning(t *testing.T) {
 	t.Parallel()
 
-	const warning = "Audit logging is enabled, but auth.mode is anonymous: no audit events are written"
+	const warning = "Audit logging is enabled, but auth.mode is anonymous: no request events are written; " +
+		"refusals are still written, bounded by the anonymous budget"
 	tests := []struct {
 		name         string
 		auth         func(t *testing.T) *config.AuthConfig

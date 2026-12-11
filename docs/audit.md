@@ -127,9 +127,11 @@ reach, is not a refusal: it is the request's own event, with outcome
 In Cedar mode every event the policy decided also carries
 `metadata.extra.policy_revision`.
 
-A request with no verified caller writes no event: with `auth.mode:
-anonymous` no request is audited, and the server logs a warning at startup
-when audit is enabled in that mode.
+A request with no verified caller writes no request event. With `auth.mode:
+anonymous` no request event is written; refusals, such as a 401 on a route
+that needs a caller or a Cedar deny, are still written, bounded by the
+anonymous budget (see [Refusals](#refusals)). The server logs a warning at
+startup when audit is enabled in that mode.
 
 ### Outcome and reason
 
