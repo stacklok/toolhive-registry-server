@@ -165,7 +165,12 @@ func forwardedForClaim(h http.Header) string {
 	if len(value) <= maxForwardedForLen {
 		return value
 	}
-	tail := value[len(value)-maxForwardedForLen:]
+	cut := len(value) - maxForwardedForLen
+	tail := value[cut:]
+	// The cut falls on an entry boundary when a separator precedes it.
+	if prev := value[cut-1]; prev == ',' || prev == ' ' {
+		return strings.TrimLeft(tail, ", ")
+	}
 	if i := strings.IndexByte(tail, ','); i >= 0 {
 		return strings.TrimLeft(tail[i+1:], " ")
 	}
