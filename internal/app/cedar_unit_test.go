@@ -162,7 +162,7 @@ func TestAuditDecision(t *testing.T) {
 			wantType: auditmw.EventRequestAuthenticate, wantOutcome: "denied", wantReason: "missing_token",
 			wantTarget: map[string]any{"type": "sources.write", "id": `Registry::Instance::"catalog"`}},
 		{name: "unusable identity is an authentication refusal", user: "alice",
-			decision: cedar.Decision{Err: cedar.ErrInvalidIdentity},
+			decision: cedar.Decision{Principal: alice, Err: cedar.ErrInvalidIdentity},
 			wantType: auditmw.EventRequestAuthenticate, wantOutcome: "denied", wantReason: "invalid_token",
 			wantTarget: map[string]any{"type": "sources.write", "id": `Registry::Instance::"catalog"`}},
 		{name: "evaluation error is the request's event with outcome error", user: "alice",

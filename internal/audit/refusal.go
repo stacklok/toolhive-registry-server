@@ -226,10 +226,14 @@ func RecordActorFallback(ctx context.Context, claim string) {
 }
 
 // requestSubjects is the recorder's subject enricher: the subject keys
-// recorded for the request.
+// recorded for the request. They describe the verified caller, so an event
+// whose actor is anonymous gets none.
 func requestSubjects(ctx context.Context) map[string]string {
 	state := stateFromContext(ctx)
 	if state == nil {
+		return nil
+	}
+	if actor, ok := audit.ActorFromContext(ctx); !ok || actor.Kind() == audit.PrincipalKindAnonymous {
 		return nil
 	}
 	subjects, _ := state.annotations()

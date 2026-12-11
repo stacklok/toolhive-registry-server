@@ -81,7 +81,8 @@ func (rec *Recorder) logRequest(r *http.Request, e requestEvent) {
 
 // logRefusal writes ref through the refusal limiter.
 func (rec *Recorder) logRefusal(r *http.Request, ref refusal) {
-	ctx := r.Context()
+	// The subject enricher reads the event's actor from the context.
+	ctx := audit.ContextWithActor(r.Context(), ref.actor)
 	if ref.target.Type == "" {
 		ref.target = endpointTarget(r)
 	}

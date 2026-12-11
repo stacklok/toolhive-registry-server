@@ -150,3 +150,27 @@ func TestAuditRefusals_Counted(t *testing.T) {
 	assert.Equal(t, int64(125), counterTotal(t, reader, audit.RefusalsMetricName),
 		"each refusal is counted, the suppressed ones included")
 }
+
+func TestAuditEnricher_AnonymousRefusalHasNoCallerKeys(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+	auditRec := newTestRecorder(&buf)
+	// A verified caller whose identity a later check could not use.
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		RecordActorFallback(r.Context(), "sub")
+		RecordPolicyDecision(r.Context(), "authenticated:abc", "sha256:feed")
+		MarkAuthenticationRefusal(r.Context(), ReasonInvalidToken, audit.Target{Type: "sources.read", ID: "catalog"})
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	cfg := enabledConfig()
+	handler := RefusalMiddleware(cfg, auditRec)(Middleware(cfg, auditRec)(inner))
+	handler.ServeHTTP(httptest.NewRecorder(), asUser(httptest.NewRequest(http.MethodGet, "/v1/sources", nil), "alice"))
+	require.NoError(t, auditRec.Close())
+
+	event := decodeLine(t, &buf)
+	assert.Equal(t, EventRequestAuthenticate, event["type"])
+	assert.Equal(t, map[string]any{"principal_kind": "anonymous"}, event["subjects"],
+		"an anonymous refusal carries none of the verified caller's keys")
+	assert.Equal(t, "sha256:feed", event["metadata"].(map[string]any)["extra"].(map[string]any)["policy_revision"])
+}

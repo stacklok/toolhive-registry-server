@@ -124,8 +124,10 @@ reach, is not a refusal: it is the request's own event, with outcome
 | `cedar_principal` | Cedar mode only: the opaque principal id the policy evaluated for the caller. |
 | `actor_fallback` | When the token lacked its provider's subject claim: the claim `user_id` was taken from instead, `sub`, `azp`, `cid` or `client_id`. |
 
-In Cedar mode every event the policy decided also carries
-`metadata.extra.policy_revision`.
+`cedar_principal` and `actor_fallback` describe the verified caller, so an
+anonymous refusal never carries them, even when authentication had verified
+a token before the request was refused. In Cedar mode every event the policy
+decided also carries `metadata.extra.policy_revision`.
 
 A request with no verified caller writes no request event. With `auth.mode:
 anonymous` no request event is written; refusals, such as a 401 on a route
