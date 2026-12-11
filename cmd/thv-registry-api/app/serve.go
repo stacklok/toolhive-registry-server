@@ -16,6 +16,7 @@ import (
 
 	"github.com/stacklok/toolhive-registry-server/database"
 	registryapp "github.com/stacklok/toolhive-registry-server/internal/app"
+	"github.com/stacklok/toolhive-registry-server/internal/audit"
 	"github.com/stacklok/toolhive-registry-server/internal/config"
 	"github.com/stacklok/toolhive-registry-server/internal/db"
 	"github.com/stacklok/toolhive-registry-server/internal/telemetry"
@@ -134,6 +135,19 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		}
 	}()
 
+	// Rebuild the process logger with the audit handler middleware outermost,
+	// so audit records skip the operator handlers, trace correlation included.
+	logger, err := audit.NewLogger(slog.Default().Handler(), cfg.Audit, tel.MeterProvider())
+	if err != nil {
+		return fmt.Errorf("failed to create audit logger: %w", err)
+	}
+	defer func() {
+		if err := logger.Close(); err != nil {
+			slog.Error("Failed to close audit log", "error", err)
+		}
+	}()
+	slog.SetDefault(logger.Slog())
+
 	// Database is required — validate before proceeding
 	if cfg.Database == nil {
 		return fmt.Errorf("database configuration is required")
@@ -156,6 +170,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		registryapp.WithMeterProvider(tel.MeterProvider()),
 		registryapp.WithTracerProvider(tel.TracerProvider()),
 		registryapp.WithMetricsHandler(tel.MetricsHandler()),
+		registryapp.WithAuditLogger(logger),
 	)
 	if err != nil {
 		return fmt.Errorf("failed to build application: %w", err)

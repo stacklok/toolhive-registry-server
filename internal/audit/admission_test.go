@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"github.com/stacklok/toolhive-core/audit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/stacklok/toolhive-registry-server/internal/config"
 )
 
 // readAuditLines parses every JSON line written to path.
@@ -51,7 +54,7 @@ func TestLogger_Admission(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			logFile := filepath.Join(t.TempDir(), "audit.log")
-			logger, err := NewLogger(logFile)
+			logger, err := NewLogger(slog.DiscardHandler, &config.AuditConfig{Enabled: true, LogFile: logFile}, nil)
 			require.NoError(t, err)
 
 			req := httptest.NewRequest(http.MethodGet, "/registry/main/v0.1/servers", nil)

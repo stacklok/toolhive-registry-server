@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -351,7 +352,7 @@ func newAuditedCedarServer(
 ) (http.Handler, func() []map[string]any) {
 	t.Helper()
 	logFile := filepath.Join(t.TempDir(), "audit.log")
-	logger, err := auditmw.NewLogger(logFile)
+	logger, err := auditmw.NewLogger(slog.DiscardHandler, &config.AuditConfig{Enabled: true, LogFile: logFile}, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = logger.Close() })
 	server, err := api.NewCedarServer(publicServerPages(), newTestAdmin(sources), newTestAuthorizer(t),

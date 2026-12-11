@@ -21,11 +21,9 @@ import (
 	"github.com/stacklok/toolhive-registry-server/internal/config"
 )
 
-// newTestLogger creates a Logger that writes to the provided buffer.
-// Since tests are in the same package, we can access unexported fields.
+// newTestLogger creates a Logger that writes audit lines to the provided buffer.
 func newTestLogger(buf *bytes.Buffer) *Logger {
-	handler := slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: audit.LevelAudit})
-	return &Logger{logger: slog.New(handler)}
+	return &Logger{logger: newSlogLogger(slog.DiscardHandler, buf, true, nil)}
 }
 
 // enabledConfig returns a minimal enabled AuditConfig for testing.
@@ -1142,7 +1140,7 @@ func TestMiddleware_UnannotatedRouteSkips(t *testing.T) {
 func TestLogger_NewLoggerStdout(t *testing.T) {
 	t.Parallel()
 
-	l, err := NewLogger("")
+	l, err := NewLogger(slog.DiscardHandler, enabledConfig(), nil)
 	require.NoError(t, err)
 	require.NotNil(t, l)
 	assert.NotNil(t, l.Slog())
@@ -1156,7 +1154,7 @@ func TestLogger_NewLoggerFile(t *testing.T) {
 
 	tmpFile := t.TempDir() + "/audit.log"
 
-	l, err := NewLogger(tmpFile)
+	l, err := NewLogger(slog.DiscardHandler, &config.AuditConfig{Enabled: true, LogFile: tmpFile}, nil)
 	require.NoError(t, err)
 	require.NotNil(t, l)
 	assert.NotNil(t, l.Slog())
@@ -1178,7 +1176,7 @@ func TestLogger_RendersAuditLevelAsString(t *testing.T) {
 
 	tmpFile := t.TempDir() + "/audit.log"
 
-	l, err := NewLogger(tmpFile)
+	l, err := NewLogger(slog.DiscardHandler, &config.AuditConfig{Enabled: true, LogFile: tmpFile}, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, l.Close()) })
 
@@ -1198,7 +1196,8 @@ func TestLogger_RendersAuditLevelAsString(t *testing.T) {
 func TestLogger_NewLoggerInvalidPath(t *testing.T) {
 	t.Parallel()
 
-	l, err := NewLogger("/nonexistent/directory/audit.log")
+	l, err := NewLogger(slog.DiscardHandler,
+		&config.AuditConfig{Enabled: true, LogFile: "/nonexistent/directory/audit.log"}, nil)
 	assert.Error(t, err)
 	assert.Nil(t, l)
 	assert.Contains(t, err.Error(), "failed to open audit log file")

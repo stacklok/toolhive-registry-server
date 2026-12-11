@@ -58,6 +58,7 @@ The telemetry implementation is located in `internal/telemetry/`:
 | `metrics.go` | Application-specific metrics (registry and sync) |
 | `middleware.go` | HTTP metrics middleware for Chi router |
 | `tracing_middleware.go` | HTTP tracing middleware for distributed tracing |
+| `log_handler.go` | Log handler that adds `trace_id` and `span_id` to operator records |
 
 ## Configuration
 
@@ -120,6 +121,7 @@ Every series additionally carries the constant labels `stacklok_component="regis
 | `stacklok_registry_sync_duration_seconds` | Histogram | `source`, `outcome` | Duration of sync operations (`outcome` is `success` or `error`). Recorded for each sync that stored new data or failed, for every synced source type (git, api, file, inline data, kubernetes); a poll that found the data unchanged is not recorded |
 | `stacklok_registry_errors_total` | Counter | `error_type`, `area` | Additive error-by-type classification for the sync (`area="sync"`) and HTTP (`area="http"`) paths — supplementary detail, not a replacement for the `outcome` label on `stacklok_registry_sync_duration_seconds` or `http_response_status_code` on `stacklok_registry_http_requests_total`. Sync `error_type` values: `FetchFailed`, `ValidationFailed`, `StorageFailed`, and `Cancelled` (a sync cut short by shutdown; new since v1.5.4, which did not count these) |
 | `stacklok_build_info_ratio` | Gauge | `component`, `version`, `commit` | Always `1`; build identity carried on labels. The OTel Prometheus exporter appends `_ratio` to gauges with unit `1`. Registered once per process and never unregistered — `RegistryMetrics.Unregister()` does not tear this gauge down, so it keeps observing for the life of the meter provider |
+| `stacklok_audit_write_failures_total` | Counter | none | Audit lines whose write to stdout or the audit log file failed or was short (OTel name `stacklok.audit.write.failures`). The request is never failed; see [Audit logging](audit.md) |
 
 ### Histogram Buckets
 

@@ -11,24 +11,31 @@ import (
 
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/stacklok/toolhive-core/audit"
+	"go.opentelemetry.io/otel/metric"
+
+	"github.com/stacklok/toolhive-registry-server/internal/config"
 )
 
-// Logger wraps a dedicated *slog.Logger for audit events and manages
-// the underlying writer so it can be closed on shutdown.
+// Logger is the server's logger, with audit records split from operator
+// records, and the audit log file it writes to, if any.
 type Logger struct {
 	logger *slog.Logger
 	closer io.Closer // non-nil only when writing to a file
 }
 
-// NewLogger creates a dedicated audit logger. If logFile is non-empty,
-// events are written to that file (created/appended); otherwise they go
-// to stdout. The returned Logger must be closed via Close() on shutdown.
-func NewLogger(logFile string) (*Logger, error) {
-	var w io.Writer
+// NewLogger wraps base with the toolhive-core audit handler middleware as the
+// outermost handler. Audit records are written as JSON lines with
+// logger=audit to cfg.LogFile, or to stdout when it is empty, and never reach
+// base. Every other record goes to base unchanged. Failed audit writes are
+// counted on mp. When audit is disabled, audit records are dropped and no
+// file is opened. The returned Logger must be closed via Close() on shutdown.
+func NewLogger(base slog.Handler, cfg *config.AuditConfig, mp metric.MeterProvider) (*Logger, error) {
+	enabled := cfg != nil && cfg.Enabled
+	var w io.Writer = os.Stdout
 	var closer io.Closer
 
-	if logFile != "" {
-		cleanPath := filepath.Clean(logFile)
+	if enabled && cfg.LogFile != "" {
+		cleanPath := filepath.Clean(cfg.LogFile)
 		//nolint:gosec // path is cleaned; user-configured audit log destination
 		f, err := os.OpenFile(cleanPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 		if err != nil {
@@ -36,34 +43,23 @@ func NewLogger(logFile string) (*Logger, error) {
 		}
 		w = f
 		closer = f
-	} else {
-		w = os.Stdout
 	}
 
-	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{
-		// Use a custom level between Info and Warn so audit events can be
-		// filtered independently from regular application logs.
-		Level: audit.LevelAudit,
-		// Render the custom audit level as the string "AUDIT" instead of the
-		// default "INFO+2", matching the toolhive operator so operators running
-		// both can filter audit streams with a single level pattern.
-		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
-			if a.Key == slog.LevelKey {
-				if level, ok := a.Value.Any().(slog.Level); ok && level == audit.LevelAudit {
-					a.Value = slog.StringValue("AUDIT")
-				}
-			}
-			return a
-		},
-	})
-
 	return &Logger{
-		logger: slog.New(handler),
+		logger: newSlogLogger(base, w, enabled, mp),
 		closer: closer,
 	}, nil
 }
 
-// Slog returns the underlying *slog.Logger for use with AuditEvent.LogTo().
+func newSlogLogger(base slog.Handler, w io.Writer, enabled bool, mp metric.MeterProvider) *slog.Logger {
+	return slog.New(audit.HandlerMiddleware(
+		audit.WithEnabled(enabled),
+		audit.WithWriter(w),
+		audit.WithMeterProvider(mp),
+	)(base))
+}
+
+// Slog returns the logger, for operator records and AuditEvent.LogTo().
 func (l *Logger) Slog() *slog.Logger {
 	return l.logger
 }
