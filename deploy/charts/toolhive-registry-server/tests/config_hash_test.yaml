@@ -28,3 +28,13 @@ tests:
       - equal:
           path: spec.template.metadata.annotations["toolhive.stacklok.dev/config-hash"]
           value: e60cd93eee4a827dcbe8f45fe487f85541d306cc3cf0cd90c8f65928a15f651
+
+  - it: "TestConfigHash_FollowsOverrides: a configOverrides change pins a hash unlike the default"
+    set:
+      configOverrides: |
+        database:
+          user: other_user
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["toolhive.stacklok.dev/config-hash"]
+          value: 56aa52e6ab75503cb1e9fdda5ae1fa881958952b5d025c0e6bcc553805c7d2a

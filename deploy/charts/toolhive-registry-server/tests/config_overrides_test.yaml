@@ -1,0 +1,77 @@
+suite: configOverrides renders a template and merges it over config
+templates:
+  - templates/configmap.yaml
+release:
+  name: rel
+tests:
+  - it: "TestConfigOverrides_TemplateReadsGlobal: a value read from .Values.global lands in config.yaml beside the map's other keys"
+    set:
+      global.example.realm: example-realm
+      config.auth.oauth.resourceUrl: https://registry.example.com
+      configOverrides: |
+        auth:
+          oauth:
+            realm: {{ .Values.global.example.realm }}
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^auth:\n  mode: anonymous\n  oauth:\n    realm: example-realm\n    resourceUrl: https://registry\.example\.com$'
+
+  - it: "TestConfigOverrides_TemplateReadsGlobal: an empty configOverrides leaves config untouched"
+    set:
+      configOverrides: ""
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^auth:\n  mode: anonymous\ndatabase:'
+
+  - it: "TestConfigOverrides_ListReplaced: a rendered auth.oauth.providers list replaces the configured list"
+    set:
+      config.auth.oauth.providers:
+        - name: first
+          issuerUrl: https://first.example.com
+        - name: second
+          issuerUrl: https://second.example.com
+      configOverrides: |
+        auth:
+          oauth:
+            providers:
+              - name: only
+                issuerUrl: https://only.example.com
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^    providers:\n    - issuerUrl: https://only\.example\.com\n      name: only\n'
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: 'first|second'
+
+  - it: "TestConfigOverrides_InvalidFails: YAML that does not parse fails naming configOverrides"
+    set:
+      configOverrides: "audit: [unclosed"
+    asserts:
+      - failedTemplate:
+          errorPattern: "configOverrides must render a YAML map"
+
+  - it: "TestConfigOverrides_InvalidFails: YAML that is not a map fails naming configOverrides"
+    set:
+      configOverrides: "- audit"
+    asserts:
+      - failedTemplate:
+          errorPattern: "configOverrides must render a YAML map"
+
+  - it: "TestConfigOverrides_InvalidFails: a template that fails to execute fails naming configOverrides"
+    set:
+      configOverrides: "{{ .Values.missing.key }}"
+    asserts:
+      - failedTemplate:
+          errorPattern: "configOverrides"
+
+  - it: "TestConfigOverrides_InvalidFails: a map instead of a template string fails naming configOverrides"
+    set:
+      configOverrides:
+        audit:
+          enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "configOverrides must be a template string, got map"
