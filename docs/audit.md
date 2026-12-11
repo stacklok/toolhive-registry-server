@@ -116,12 +116,13 @@ reach, is not a refusal: it is the request's own event, with outcome
 
 | Key | Value |
 |-----|-------|
-| `user_id` | The caller's stable id. |
-| `principal_kind` | `user` for a verified token. |
+| `user_id` | The caller's stable id: the claim the token's provider names in `subjectClaim`, by default `sub` (see [Subject claim](authentication.md#subject-claim)). |
+| `principal_kind` | `user` for a verified token; `service_account` for a token without its provider's subject claim. |
 | `issuer` | The token's `iss`. |
 | `user` | A display name: the token's `name`, `preferred_username` or `email`, the first one set. Informational; never match on it. |
 | `client_id` | The OAuth client the token was issued to: its `azp`, `cid` or `client_id`, the first one set. |
 | `cedar_principal` | Cedar mode only: the opaque principal id the policy evaluated for the caller. |
+| `actor_fallback` | `sub`, when the token lacked its provider's subject claim and `user_id` is its `sub`. |
 
 In Cedar mode every event the policy decided also carries
 `metadata.extra.policy_revision`.

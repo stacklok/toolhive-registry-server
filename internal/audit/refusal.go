@@ -37,6 +37,9 @@ const (
 	// subjectKeyCedarPrincipal is the opaque principal id the Cedar policy
 	// evaluated for the caller.
 	subjectKeyCedarPrincipal = "cedar_principal"
+	// subjectKeyActorFallback names the claim the actor was keyed on when
+	// the token lacked its provider's subject claim.
+	subjectKeyActorFallback = "actor_fallback"
 	// extraKeyPolicyRevision is the revision of the Cedar policy that
 	// decided the request.
 	extraKeyPolicyRevision = "policy_revision"
@@ -182,6 +185,16 @@ func RecordPolicyDecision(ctx context.Context, principal, revision string) {
 	state.setExtra(extraKeyPolicyRevision, revision)
 	if principal != "" {
 		state.setSubject(subjectKeyCedarPrincipal, principal)
+	}
+}
+
+// RecordActorFallback records, on every event of the request, that the
+// caller's token lacked its provider's subject claim, so its actor is keyed
+// on claim instead, in subjects.actor_fallback. It is a no-op when audit is
+// off.
+func RecordActorFallback(ctx context.Context, claim string) {
+	if state := stateFromContext(ctx); state != nil {
+		state.setSubject(subjectKeyActorFallback, claim)
 	}
 }
 

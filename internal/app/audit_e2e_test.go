@@ -1,15 +1,18 @@
 package app
 
 import (
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/stacklok/toolhive-core/audit/audittest"
 	"github.com/stacklok/toolhive-core/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,10 +26,15 @@ import (
 // built as the serve command builds it, over an operator handler that
 // carries an added attribute. It returns the running server and a function
 // that closes the audit log and returns its lines.
-func auditedApp(t *testing.T, iss *testIssuer) (*httptest.Server, func() []map[string]any) {
+func auditedApp(
+	t *testing.T, iss *testIssuer, opts ...func(*config.Config),
+) (*httptest.Server, func() []map[string]any) {
 	t.Helper()
 	cfg := catalogTestConfig(newTestDatabaseConfig(t))
 	cfg.Auth = iss.authConfig()
+	for _, opt := range opts {
+		opt(cfg)
+	}
 	logFile := filepath.Join(t.TempDir(), "audit.log")
 	cfg.Audit = &config.AuditConfig{Enabled: true, LogFile: logFile}
 
@@ -136,4 +144,57 @@ func TestServer_RefusalLimiterClosedOnShutdown(t *testing.T) {
 	}
 	extra := lines[1]["metadata"].(map[string]any)["extra"].(map[string]any)
 	assert.EqualValues(t, 2, extra["suppressed"], "Stop writes the pending summary")
+}
+
+// put sends a PUT with a JSON body and returns the response status.
+func put(t *testing.T, srv *httptest.Server, path, body string, header http.Header) int {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, srv.URL+path, strings.NewReader(body))
+	require.NoError(t, err)
+	for k, v := range header {
+		req.Header[k] = v
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := srv.Client().Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	return resp.StatusCode
+}
+
+func TestAudit_ActorFromSubjectClaim(t *testing.T) {
+	t.Parallel()
+	iss := newTestIssuer(t)
+	srv, auditLines := auditedApp(t, iss, func(cfg *config.Config) {
+		cfg.Auth.OAuth.Providers[0].SubjectClaim = new("uid")
+	})
+
+	token := iss.token(t, jwt.MapClaims{
+		"sub": "alice@example.com", "uid": "00u1abcd", "azp": "registry-cli", "name": "Alice",
+	})
+	require.Equal(t, http.StatusCreated, put(t, srv, "/v1/registries/team-a", `{"sources":["inline"]}`, bearer(token)))
+	// The config already has the one managed source allowed, so this create
+	// fails with a conflict.
+	require.Equal(t, http.StatusConflict, put(t, srv, "/v1/sources/team-a", `{"managed":{}}`, bearer(token)))
+
+	lines := auditLines()
+	require.Len(t, lines, 2)
+	for _, line := range lines {
+		assert.Equal(t, map[string]any{
+			"user_id": "00u1abcd", "principal_kind": "user", "issuer": iss.URL, "client_id": "registry-cli", "user": "Alice",
+		}, line["subjects"], "user_id is the provider's subject claim, not sub")
+	}
+	assert.Equal(t, auditmw.EventRegistryCreate, lines[0]["type"])
+	assert.Equal(t, "success", lines[0]["outcome"])
+	assert.Equal(t, auditmw.EventSourceCreate, lines[1]["type"], "a failed create stays a create")
+	assert.Equal(t, "failure", lines[1]["outcome"])
+	assert.Equal(t, "conflict", lines[1]["metadata"].(map[string]any)["extra"].(map[string]any)["reason"])
+
+	var output []byte
+	for _, line := range lines {
+		raw, err := json.Marshal(line)
+		require.NoError(t, err)
+		output = append(append(output, raw...), '\n')
+	}
+	audittest.NewChecker(audittest.WithLegacyTypes(auditmw.LegacyEventTypes()...), audittest.WithSecrets(token)).
+		AssertConforms(t, output)
 }

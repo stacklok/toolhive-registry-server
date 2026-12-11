@@ -91,7 +91,7 @@ func withBearerSubjectAuth() RegistryAppOptions {
 					return
 				}
 				claims := jwt.MapClaims{"iss": cedarTestIssuer, "sub": sub}
-				next.ServeHTTP(w, r.WithContext(auth.ContextWithVerifiedClaims(r.Context(), claims)))
+				next.ServeHTTP(w, r.WithContext(auth.ContextWithVerifiedClaims(r.Context(), claims, "sub")))
 			})
 		}
 		return nil

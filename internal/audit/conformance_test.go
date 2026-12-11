@@ -49,7 +49,7 @@ func auditServer(t *testing.T, handler http.Handler) (http.Handler, func() []byt
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			ctx := auth.ContextWithVerifiedClaims(r.Context(), conformanceClaims)
+			ctx := auth.ContextWithVerifiedClaims(r.Context(), conformanceClaims, "sub")
 			ctx = auth.ContextWithRoles(ctx, auth.AllRoles())
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

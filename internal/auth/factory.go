@@ -71,8 +71,9 @@ func createOAuthMiddleware(
 		}
 
 		providers[i] = providerConfig{
-			Name:      p.Name,
-			IssuerURL: p.IssuerURL,
+			Name:         p.Name,
+			IssuerURL:    p.IssuerURL,
+			SubjectClaim: p.GetSubjectClaim(),
 			ValidatorConfig: thvauth.TokenValidatorConfig{
 				Issuer:            p.IssuerURL,
 				JWKSURL:           p.JwksUrl,

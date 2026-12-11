@@ -143,3 +143,91 @@ func TestRequireRole_MarksRefusal(t *testing.T) {
 	assert.Equal(t, auditmw.ReasonForbidden, eventExtra(logged[0])["reason"])
 	assert.Equal(t, "GET /v1/sources/s", logged[0]["target"].(map[string]any)["id"])
 }
+
+// configuredMiddleware returns the authentication middleware NewAuthMiddleware
+// builds for one provider with subjectClaim, whose validator returns claims
+// for any token.
+func configuredMiddleware(t *testing.T, subjectClaim *string, claims jwt.MapClaims) func(http.Handler) http.Handler {
+	t.Helper()
+	validator := mocks.NewMocktokenValidatorInterface(gomock.NewController(t))
+	validator.EXPECT().ValidateToken(gomock.Any(), gomock.Any()).Return(claims, nil).AnyTimes()
+	cfg := &config.AuthConfig{Mode: config.AuthModeOAuth, OAuth: &config.OAuthConfig{
+		ResourceURL: "https://registry.example.com",
+		Providers: []config.OAuthProviderConfig{{
+			Name: "idp", IssuerURL: "https://idp.example.com", Audience: "registry", SubjectClaim: subjectClaim,
+		}},
+	}}
+	mw, _, err := NewAuthMiddleware(context.Background(), cfg,
+		func(context.Context, thvauth.TokenValidatorConfig) (tokenValidatorInterface, error) {
+			return validator, nil
+		})
+	require.NoError(t, err)
+	return mw
+}
+
+// serveAudited sends one authenticated request through authenticate and the
+// audit middlewares, and returns its single audit line.
+func serveAudited(t *testing.T, authenticate func(http.Handler) http.Handler) map[string]any {
+	t.Helper()
+	handler, lines := audited(t, authenticate, okHandler())
+	req := httptest.NewRequest(http.MethodGet, "/v1/sources/s", nil)
+	req.Header.Set("Authorization", "Bearer token")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, "the request is served")
+	logged := lines()
+	require.Len(t, logged, 1)
+	return logged[0]
+}
+
+func TestAuthMiddleware_SubjectClaimDefaultsToSub(t *testing.T) {
+	t.Parallel()
+
+	claims := jwt.MapClaims{"iss": "https://idp.example.com", "sub": "alice@example.com", "uid": "00u1"}
+	event := serveAudited(t, configuredMiddleware(t, nil, claims))
+
+	assert.Equal(t, map[string]any{
+		"user_id": "alice@example.com", "principal_kind": "user", "issuer": "https://idp.example.com",
+	}, event["subjects"], "with no subjectClaim the actor is keyed on sub")
+}
+
+func TestAuthMiddleware_MissingSubjectClaimFallsBack(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		uid  any
+	}{
+		{name: "missing", uid: nil},
+		{name: "empty", uid: ""},
+		{name: "numeric", uid: 42},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			claims := jwt.MapClaims{
+				"iss": "https://idp.example.com", "sub": "0oa-client", "cid": "ci-pipeline", "name": "CI",
+			}
+			if tt.uid != nil {
+				claims["uid"] = tt.uid
+			}
+			event := serveAudited(t, configuredMiddleware(t, new("uid"), claims))
+
+			assert.Equal(t, auditmw.EventSourceRead, event["type"])
+			assert.Equal(t, map[string]any{
+				"user_id": "0oa-client", "principal_kind": "service_account", "issuer": "https://idp.example.com",
+				"client_id": "ci-pipeline", "actor_fallback": "sub",
+			}, event["subjects"])
+		})
+	}
+
+	t.Run("present", func(t *testing.T) {
+		t.Parallel()
+		claims := jwt.MapClaims{"iss": "https://idp.example.com", "sub": "alice@example.com", "uid": "00u1", "cid": "cli"}
+		event := serveAudited(t, configuredMiddleware(t, new("uid"), claims))
+		assert.Equal(t, map[string]any{
+			"user_id": "00u1", "principal_kind": "user", "issuer": "https://idp.example.com", "client_id": "cli",
+		}, event["subjects"])
+	})
+}

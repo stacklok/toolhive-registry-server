@@ -110,7 +110,7 @@ func decisionServer(t *testing.T, decide func(*http.Request) cedar.Decision) (ht
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if user := r.Header.Get("X-Test-User"); user != "" {
 				claims := jwt.MapClaims{"iss": "https://idp.example.com", "sub": user}
-				r = r.WithContext(auth.ContextWithVerifiedClaims(r.Context(), claims))
+				r = r.WithContext(auth.ContextWithVerifiedClaims(r.Context(), claims, "sub"))
 			}
 			next.ServeHTTP(w, r)
 		})
@@ -230,7 +230,7 @@ func TestAuditEnricher_CedarPrincipal(t *testing.T) {
 			route := auditmw.Audited(auditmw.EventSourceRead, auditmw.ResourceTypeSource, "", handler.ServeHTTP)
 			req := httptest.NewRequest(http.MethodGet, "/v1/sources/s", nil)
 			claims := jwt.MapClaims{"iss": "https://idp.example.com", "sub": "alice"}
-			req = req.WithContext(auth.ContextWithVerifiedClaims(req.Context(), claims))
+			req = req.WithContext(auth.ContextWithVerifiedClaims(req.Context(), claims, "sub"))
 			resp := httptest.NewRecorder()
 			auditmw.RefusalMiddleware(cfg, rec)(auditmw.Middleware(cfg, rec)(route)).ServeHTTP(resp, req)
 			require.Equal(t, http.StatusOK, resp.Code)

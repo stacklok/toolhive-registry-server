@@ -36,6 +36,10 @@ type validationResult struct {
 	// Provider is the name of the provider that validated the token
 	Provider string
 
+	// SubjectClaim is the subject claim of the provider that validated the
+	// token.
+	SubjectClaim string
+
 	// Error is set if validation failed
 	Error error
 
@@ -54,8 +58,9 @@ type providerError struct {
 
 // namedValidator pairs a validator with its provider metadata
 type namedValidator struct {
-	Name      string
-	Validator tokenValidatorInterface
+	Name         string
+	SubjectClaim string
+	Validator    tokenValidatorInterface
 }
 
 // defaultRealm is the default protection space identifier
@@ -109,8 +114,9 @@ func newMultiProviderMiddleware(
 		}
 
 		nv := namedValidator{
-			Name:      pc.Name,
-			Validator: validator,
+			Name:         pc.Name,
+			SubjectClaim: pc.SubjectClaim,
+			Validator:    validator,
 		}
 		m.validators = append(m.validators, nv)
 	}
@@ -161,7 +167,7 @@ func (m *multiProviderMiddleware) Middleware(next http.Handler) http.Handler {
 		// chain runs, so it cannot otherwise reach claims attached below).
 		SetIdentity(r.Context(), sub, user)
 
-		next.ServeHTTP(w, r.WithContext(ContextWithVerifiedClaims(r.Context(), result.Claims)))
+		next.ServeHTTP(w, r.WithContext(ContextWithVerifiedClaims(r.Context(), result.Claims, result.SubjectClaim)))
 	})
 }
 
@@ -181,9 +187,10 @@ func (m *multiProviderMiddleware) validateToken(ctx context.Context, token strin
 		}
 
 		return validationResult{
-			Provider: nv.Name,
-			Claims:   claims,
-			Errors:   providerErrors,
+			Provider:     nv.Name,
+			SubjectClaim: nv.SubjectClaim,
+			Claims:       claims,
+			Errors:       providerErrors,
 		}
 	}
 
