@@ -1,0 +1,30 @@
+suite: config-hash annotation follows the rendered config.yaml
+templates:
+  - templates/deployment.yaml
+release:
+  name: rel
+# The annotation is the SHA-256 of the rendered config.yaml. These pins move
+# whenever the default `config` changes; each pin differing from the others is
+# the property under test.
+tests:
+  - it: "TestConfigHash_FollowsGlobalPostgres: no global.postgres pins the default hash"
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["toolhive.stacklok.dev/config-hash"]
+          value: 39be95f54141359b43cad41211210cd67d6581e30fe7a182e15a56515d3096b
+
+  - it: "TestConfigHash_FollowsGlobalPostgres: global.postgres.host db-a pins its own hash"
+    set:
+      global.postgres.host: db-a
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["toolhive.stacklok.dev/config-hash"]
+          value: 3268d52bebf18c0538b08cd91d31ec46199c1b29ac69e2843e3ca281959c4e2
+
+  - it: "TestConfigHash_FollowsGlobalPostgres: global.postgres.host db-b pins a hash unlike db-a's"
+    set:
+      global.postgres.host: db-b
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["toolhive.stacklok.dev/config-hash"]
+          value: e60cd93eee4a827dcbe8f45fe487f85541d306cc3cf0cd90c8f65928a15f651

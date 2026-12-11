@@ -1,0 +1,37 @@
+suite: config.yaml database connection from global.postgres
+templates:
+  - templates/configmap.yaml
+release:
+  name: rel
+tests:
+  - it: "TestGlobalPostgres_FillsEmptyHost: an empty config.database.host takes host, port and sslMode from global.postgres"
+    set:
+      global.postgres.host: db.example.com
+      global.postgres.port: 6432
+      global.postgres.sslMode: verify-full
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^database:\n  database: toolhive_registry\n  host: db\.example\.com\n  port: 6432\n  sslMode: verify-full\n  user: thv_user$'
+
+  - it: "TestGlobalPostgres_PortDefaults: global.postgres without a port fills port 5432 and keeps the local sslMode"
+    set:
+      config.database.port: 7000
+      global.postgres.host: db.example.com
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^  host: db\.example\.com\n  port: 5432\n  sslMode: require$'
+
+  - it: "TestGlobalPostgres_LocalHostWins: a set config.database.host ignores global.postgres"
+    set:
+      config.database.host: local.example.com
+      global.postgres.host: db.example.com
+      global.postgres.port: 6432
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^  host: local\.example\.com\n  port: 5432$'
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: 'db\.example\.com'
