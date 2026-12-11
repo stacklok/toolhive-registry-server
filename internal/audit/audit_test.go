@@ -160,6 +160,16 @@ func TestSourceFromRequest_ForwardedForCapped(t *testing.T) {
 	// inside the seventh entry, so the claim starts at the eighth.
 	long := entries(100, 43)
 	require.Len(t, long, 600)
+	// tailOf returns 42 entries of "10.0.0.100" followed by last, joined.
+	tailOf := func(last string) string {
+		return strings.Repeat("10.0.0.100, ", 42) + last
+	}
+	// 512 bytes of whole entries, and 511 bytes that the cut reaches with
+	// only the separator's space before them.
+	exact := tailOf("10.0.0.1")
+	require.Len(t, exact, 512)
+	afterComma := tailOf("10.0.10")
+	require.Len(t, afterComma, 511)
 
 	tests := []struct {
 		name   string
@@ -180,6 +190,16 @@ func TestSourceFromRequest_ForwardedForCapped(t *testing.T) {
 			name:   "600 bytes keep the last whole entries within 512",
 			lines:  []string{long},
 			expect: entries(107, 36),
+		},
+		{
+			name:   "a cut at the start of an entry keeps that entry",
+			lines:  []string{"192.0.2.1, " + exact},
+			expect: exact,
+		},
+		{
+			name:   "a cut between the comma and the space keeps the next entry",
+			lines:  []string{"192.0.2.1, " + afterComma},
+			expect: afterComma,
 		},
 		{
 			name:   "a single entry over 512 bytes keeps its last 512 bytes",
