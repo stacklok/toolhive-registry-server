@@ -3190,6 +3190,8 @@ func TestOAuthProviderSubjectClaim(t *testing.T) {
 			wantErr: "auth.oauth.providers[0].subjectClaim must not be empty"},
 		{name: "blank is rejected", field: "\n        subjectClaim: \"  \"",
 			wantErr: "auth.oauth.providers[0].subjectClaim must not be empty"},
+		{name: "surrounding whitespace is rejected", field: "\n        subjectClaim: \" uid \"",
+			wantErr: `auth.oauth.providers[0].subjectClaim " uid " has surrounding whitespace`},
 	}
 
 	for _, tt := range tests {

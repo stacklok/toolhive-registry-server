@@ -159,7 +159,7 @@ Additional public paths can be configured using the `publicPaths` option.
 | `authTokenFile` | No | Path to bearer token file for authenticating to OIDC/JWKS endpoints |
 | `introspectionUrl` | No | Token introspection endpoint (RFC 7662) for opaque tokens |
 | `allowPrivateIP` | No | Allow OIDC endpoints on private IP addresses (required for in-cluster Kubernetes) |
-| `subjectClaim` | No | Token claim that holds the caller's stable id, recorded as `subjects.user_id` in audit events (default `sub`). An empty value is rejected. See [Subject claim](#subject-claim). |
+| `subjectClaim` | No | Token claim that holds the caller's stable id, recorded as `subjects.user_id` in audit events (default `sub`). An empty value, or one with surrounding whitespace, is rejected. See [Subject claim](#subject-claim). |
 
 ### Subject Claim
 
