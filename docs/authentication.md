@@ -182,9 +182,14 @@ access log keep using `sub`.
 A valid token from that provider whose subject claim is missing, empty or not
 a string, such as a client-credentials token or a Kubernetes service account
 token, is still accepted. Its audit events record it as a service account:
-`principal_kind` is `service_account`, `user_id` is the token's `sub`, and
-`subjects.actor_fallback` is `sub`. If every user shows up this way, the
-provider's `subjectClaim` names a claim its tokens do not carry.
+`principal_kind` is `service_account`, `user_id` is the first of the token's
+`sub`, `azp`, `cid` and `client_id` it carries, and `subjects.actor_fallback`
+names that claim. If every user shows up this way, the provider's
+`subjectClaim` names a claim its tokens do not carry.
+
+A valid token with none of these claims is accepted too, but no audit event
+can name its caller: the server logs a warning and counts each such event on
+the `stacklok.audit.event.errors` counter with reason `no_actor`.
 
 ### Kubernetes Provider
 

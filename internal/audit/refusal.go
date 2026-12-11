@@ -61,6 +61,9 @@ type requestState struct {
 	mu       sync.Mutex
 	refusal  *refusal
 	recorded bool
+	// unidentified is set when authentication verified the caller but could
+	// not name it, so its events cannot be built.
+	unidentified bool
 	// subjects are the keys the subject enricher adds to the request's
 	// events, and extra the keys added to their metadata.extra.
 	subjects map[string]string
@@ -186,6 +189,30 @@ func RecordPolicyDecision(ctx context.Context, principal, revision string) {
 	if principal != "" {
 		state.setSubject(subjectKeyCedarPrincipal, principal)
 	}
+}
+
+// RecordUnidentifiedCaller records that authentication verified the caller
+// but found no claim to key its actor on. The request's event is then counted
+// as an event the builder could not build, unlike a request with no verified
+// caller, which is not audited. It is a no-op when audit is off.
+func RecordUnidentifiedCaller(ctx context.Context) {
+	if state := stateFromContext(ctx); state != nil {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		state.unidentified = true
+	}
+}
+
+// isUnidentified reports whether RecordUnidentifiedCaller was called for the
+// request in ctx.
+func isUnidentified(ctx context.Context) bool {
+	state := stateFromContext(ctx)
+	if state == nil {
+		return false
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.unidentified
 }
 
 // RecordActorFallback records, on every event of the request, that the

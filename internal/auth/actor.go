@@ -20,9 +20,11 @@ var clientIDClaims = []string{"azp", "cid", "client_id"}
 // "sub".
 //
 // A token whose subject claim is missing, empty or not a string, such as a
-// client-credentials or workload token, is a service account keyed on its
-// "sub", and its events carry subjects.actor_fallback=sub. A token with no
-// "sub" either gets no Actor, and its requests are not audited.
+// client-credentials or workload token, is a service account keyed on the
+// first of "sub", "azp", "cid" and "client_id" it carries as a string, and
+// its events carry subjects.actor_fallback naming that claim. A token with
+// none of them gets no Actor: its requests are served, and the audit
+// middleware counts each event it cannot build.
 func ContextWithVerifiedClaims(ctx context.Context, claims jwt.MapClaims, subjectClaim string) context.Context {
 	ctx = ContextWithClaims(ctx, claims)
 	if subjectClaim == "" {
@@ -42,17 +44,25 @@ func ContextWithVerifiedClaims(ctx context.Context, claims jwt.MapClaims, subjec
 		return audit.ContextWithActor(ctx, audit.NewUserActor(userID, issuer, opts...))
 	}
 
-	sub := claimString(claims, config.DefaultSubjectClaim)
-	if sub == "" {
-		return ctx
+	for _, claim := range fallbackClaims {
+		id := claimString(claims, claim)
+		if id == "" {
+			continue
+		}
+		opts := []audit.ActorOption{audit.WithActorIssuer(issuer)}
+		if clientID != "" {
+			opts = append(opts, audit.WithActorClientID(clientID))
+		}
+		auditmw.RecordActorFallback(ctx, claim)
+		return audit.ContextWithActor(ctx, audit.NewServiceAccountActor(id, opts...))
 	}
-	opts := []audit.ActorOption{audit.WithActorIssuer(issuer)}
-	if clientID != "" {
-		opts = append(opts, audit.WithActorClientID(clientID))
-	}
-	auditmw.RecordActorFallback(ctx, config.DefaultSubjectClaim)
-	return audit.ContextWithActor(ctx, audit.NewServiceAccountActor(sub, opts...))
+	auditmw.RecordUnidentifiedCaller(ctx)
+	return ctx
 }
+
+// fallbackClaims are the claims a token without its provider's subject claim
+// is keyed on, in the order they are read.
+var fallbackClaims = append([]string{config.DefaultSubjectClaim}, clientIDClaims...)
 
 // firstClaim returns the first of keys that claims holds as a non-empty string.
 func firstClaim(claims jwt.MapClaims, keys []string) string {

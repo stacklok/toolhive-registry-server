@@ -14,9 +14,13 @@ import (
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
+	coreaudit "github.com/stacklok/toolhive-core/audit"
 	thvauth "github.com/stacklok/toolhive/pkg/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.uber.org/mock/gomock"
 
 	auditmw "github.com/stacklok/toolhive-registry-server/internal/audit"
@@ -32,12 +36,20 @@ func audited(
 	t *testing.T, authenticate func(http.Handler) http.Handler, inner http.Handler,
 ) (http.Handler, func() []map[string]any) {
 	t.Helper()
+	return auditedWithMeter(t, authenticate, inner, nil)
+}
+
+// auditedWithMeter is audited, with the recorder's counters on mp.
+func auditedWithMeter(
+	t *testing.T, authenticate func(http.Handler) http.Handler, inner http.Handler, mp metric.MeterProvider,
+) (http.Handler, func() []map[string]any) {
+	t.Helper()
 	logFile := filepath.Join(t.TempDir(), "audit.log")
 	cfg := &config.AuditConfig{Enabled: true, LogFile: logFile}
 	logger, err := auditmw.NewLogger(slog.DiscardHandler, cfg, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = logger.Close() })
-	rec := auditmw.NewRecorder(logger, nil)
+	rec := auditmw.NewRecorder(logger, mp)
 
 	route := auditmw.Audited(auditmw.EventSourceRead, auditmw.ResourceTypeSource, "", inner.ServeHTTP)
 	handler := auditmw.RequestIDMiddleware(auditmw.RefusalMiddleware(cfg, rec)(authenticate(auditmw.Middleware(cfg, rec)(route))))
@@ -222,6 +234,20 @@ func TestAuthMiddleware_MissingSubjectClaimFallsBack(t *testing.T) {
 		})
 	}
 
+	for _, tt := range []struct {
+		name, claim string
+	}{{"azp", "azp"}, {"cid", "cid"}, {"client_id", "client_id"}} {
+		t.Run("no sub, client id in "+tt.name, func(t *testing.T) {
+			t.Parallel()
+			claims := jwt.MapClaims{"iss": "https://idp.example.com", tt.claim: "ci-pipeline"}
+			event := serveAudited(t, configuredMiddleware(t, new("uid"), claims))
+			assert.Equal(t, map[string]any{
+				"user_id": "ci-pipeline", "principal_kind": "service_account", "issuer": "https://idp.example.com",
+				"client_id": "ci-pipeline", "actor_fallback": tt.claim,
+			}, event["subjects"])
+		})
+	}
+
 	t.Run("present", func(t *testing.T) {
 		t.Parallel()
 		claims := jwt.MapClaims{"iss": "https://idp.example.com", "sub": "alice@example.com", "uid": "00u1", "cid": "cli"}
@@ -230,4 +256,39 @@ func TestAuthMiddleware_MissingSubjectClaimFallsBack(t *testing.T) {
 			"user_id": "00u1", "principal_kind": "user", "issuer": "https://idp.example.com", "client_id": "cli",
 		}, event["subjects"])
 	})
+}
+
+func TestAuthMiddleware_NoIdentifierCountsNoActor(t *testing.T) {
+	t.Parallel()
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+
+	// A verified token with no subject claim, no sub and no client id.
+	claims := jwt.MapClaims{"iss": "https://idp.example.com", "name": "Nobody"}
+	handler, lines := auditedWithMeter(t, configuredMiddleware(t, nil, claims), okHandler(), mp)
+	req := httptest.NewRequest(http.MethodGet, "/v1/sources/s", nil)
+	req.Header.Set("Authorization", "Bearer token")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code, "the request is served")
+	assert.Empty(t, lines(), "no event can be built without an actor")
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &rm))
+	var noActor int64
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != coreaudit.EventErrorsMetricName {
+				continue
+			}
+			for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+				if reason, _ := dp.Attributes.Value("reason"); reason.AsString() == "no_actor" {
+					noActor += dp.Value
+				}
+			}
+		}
+	}
+	assert.Equal(t, int64(1), noActor, "the missing actor is counted as a builder error")
 }

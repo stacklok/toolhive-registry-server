@@ -53,10 +53,13 @@ type requestEvent struct {
 }
 
 // logRequest writes the event of a request the server served. A request with
-// no actor, such as an anonymous read, has no event.
+// no verified caller, such as an anonymous read, has no event. A verified
+// caller authentication could not name is passed to the builder anyway, which
+// refuses it and counts it on stacklok.audit.event.errors with reason
+// no_actor.
 func (rec *Recorder) logRequest(r *http.Request, e requestEvent) {
 	ctx := r.Context()
-	if _, ok := audit.ActorFromContext(ctx); !ok {
+	if _, ok := audit.ActorFromContext(ctx); !ok && !isUnidentified(ctx) {
 		return
 	}
 	opts := []audit.EventOption{

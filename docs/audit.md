@@ -122,7 +122,7 @@ reach, is not a refusal: it is the request's own event, with outcome
 | `user` | A display name: the token's `name`, `preferred_username` or `email`, the first one set. Informational; never match on it. |
 | `client_id` | The OAuth client the token was issued to: its `azp`, `cid` or `client_id`, the first one set. |
 | `cedar_principal` | Cedar mode only: the opaque principal id the policy evaluated for the caller. |
-| `actor_fallback` | `sub`, when the token lacked its provider's subject claim and `user_id` is its `sub`. |
+| `actor_fallback` | When the token lacked its provider's subject claim: the claim `user_id` was taken from instead, `sub`, `azp`, `cid` or `client_id`. |
 
 In Cedar mode every event the policy decided also carries
 `metadata.extra.policy_revision`.
