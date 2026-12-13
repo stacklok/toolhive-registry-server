@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -201,7 +200,7 @@ func (s *dbService) createSource(
 		"name", name,
 		"type", source.SourceType,
 		"source_type", sourceType,
-		"request_id", middleware.GetReqID(ctx))
+		"request_id", requestID(ctx))
 
 	// Build and return SourceInfo
 	return buildSourceInfoFromDBSource(&source), nil
@@ -346,7 +345,7 @@ func (s *dbService) updateSource(
 		"name", name,
 		"type", source.SourceType,
 		"source_type", sourceType,
-		"request_id", middleware.GetReqID(ctx))
+		"request_id", requestID(ctx))
 
 	// Build and return SourceInfo
 	return buildSourceInfoFromDBSource(&source), nil
@@ -436,7 +435,7 @@ func (s *dbService) deleteSource(ctx context.Context, name string) error {
 	slog.InfoContext(ctx, "Source deleted",
 		"duration_ms", time.Since(start).Milliseconds(),
 		"name", name,
-		"request_id", middleware.GetReqID(ctx))
+		"request_id", requestID(ctx))
 
 	return nil
 }
@@ -486,7 +485,7 @@ func (s *dbService) ListSources(ctx context.Context) ([]service.SourceInfo, erro
 	slog.DebugContext(ctx, "ListSources completed",
 		"duration_ms", time.Since(start).Milliseconds(),
 		"count", len(result),
-		"request_id", middleware.GetReqID(ctx))
+		"request_id", requestID(ctx))
 	return result, nil
 }
 
@@ -547,7 +546,7 @@ func (s *dbService) GetSourceByName(ctx context.Context, name string) (*service.
 	slog.DebugContext(ctx, "GetSourceByName completed",
 		"duration_ms", time.Since(start).Milliseconds(),
 		"source", name,
-		"request_id", middleware.GetReqID(ctx))
+		"request_id", requestID(ctx))
 	return info, nil
 }
 
@@ -650,7 +649,7 @@ func (s *dbService) ListSourceEntries(ctx context.Context, sourceName string) ([
 		"duration_ms", time.Since(start).Milliseconds(),
 		"source", sourceName,
 		"entry_count", len(result),
-		"request_id", middleware.GetReqID(ctx))
+		"request_id", requestID(ctx))
 	return result, nil
 }
 

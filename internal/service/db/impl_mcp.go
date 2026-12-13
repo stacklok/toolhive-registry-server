@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	upstreamv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
@@ -118,7 +117,7 @@ func (s *dbService) PublishServerVersion(
 		"duration_ms", time.Since(start).Milliseconds(),
 		"server", serverData.Name,
 		"version", serverData.Version,
-		"request_id", middleware.GetReqID(ctx))
+		"request_id", requestID(ctx))
 
 	// Fetch the inserted server to return it
 	result, err := s.fetchServerVersionBySource(ctx, serverData.Name, serverData.Version, sourceName)
@@ -200,7 +199,7 @@ func (s *dbService) DeleteServerVersion(
 		"duration_ms", time.Since(start).Milliseconds(),
 		"server", options.ServerName,
 		"version", options.Version,
-		"request_id", middleware.GetReqID(ctx))
+		"request_id", requestID(ctx))
 
 	return nil
 }

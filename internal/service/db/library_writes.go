@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5/middleware"
-
 	"github.com/stacklok/toolhive-registry-server/internal/db/sqlc"
 	"github.com/stacklok/toolhive-registry-server/internal/service"
 	"github.com/stacklok/toolhive-registry-server/pkg/registry/model"
@@ -159,7 +157,7 @@ func (s *dbService) checkPublishedMetaSize(ctx context.Context, entry persistenc
 		"version", entry.Version,
 		"size_bytes", len(data),
 		"max_bytes", s.maxMetaSize,
-		"request_id", middleware.GetReqID(ctx))
+		"request_id", requestID(ctx))
 	return fmt.Errorf("%w: publisher-provided metadata size %d bytes exceeds maximum allowed size of %d bytes",
 		service.ErrInvalidEntryPayload, len(data), s.maxMetaSize)
 }
