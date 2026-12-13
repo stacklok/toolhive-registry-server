@@ -94,11 +94,11 @@ rather than through the Service.
 
 ### Audit logging
 
-The chart turns audit logging on: when `config.audit` is absent, null, or has
-no `enabled` key, the rendered `config.yaml` carries `audit.enabled: true`, and
-the rest of the block is kept. Set `config.audit.enabled: false` to turn it off.
-The default applies after `configOverrides` is merged, so an override can set
-`audit.enabled` either way.
+The chart turns audit logging on with `config.audit.enabled: true` in its
+default values. Helm merges your `config.audit` over that block key by key, so
+a block that sets only `logFile` or `excludeEventTypes` keeps audit on. Set
+`config.audit.enabled: false` to turn it off. `configOverrides` is merged last,
+so an override can set `audit.enabled` either way.
 
 The server writes no audit events while `config.auth.mode` is `anonymous`, the
 chart default, so a default install logs none until OAuth is configured.
