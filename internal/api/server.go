@@ -195,7 +195,7 @@ func LoggingMiddleware(next http.Handler) http.Handler {
 			sub = auth.AnonymousSubject
 		}
 
-		slog.Log(r.Context(), logLevel, "HTTP request",
+		attrs := []any{
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", status,
@@ -205,9 +205,23 @@ func LoggingMiddleware(next http.Handler) http.Handler {
 			"remote_addr", r.RemoteAddr,
 			"sub", sub,
 			"user", user,
-		)
+		}
+		// The X-Request-ID a client or ingress sent, so this line can be
+		// joined to the ingress's own logs. request_id is the server's.
+		if id := r.Header.Get(auditmw.RequestIDHeader); id != "" {
+			if len(id) > maxClientRequestIDLen {
+				id = id[:maxClientRequestIDLen]
+			}
+			attrs = append(attrs, "client_request_id", id)
+		}
+		slog.Log(r.Context(), logLevel, "HTTP request", attrs...)
 	})
 }
+
+// maxClientRequestIDLen caps the client's X-Request-ID in the access log, so
+// a client cannot bloat every log line. The audit claim has its own, smaller
+// cap set by the event's source.extra budget.
+const maxClientRequestIDLen = 512
 
 // openAPIDocument renders the OpenAPI document once. swag.ReadDoc rewrites
 // the shared spec on every call, so concurrent requests must not call it.

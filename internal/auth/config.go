@@ -17,6 +17,10 @@ type providerConfig struct {
 
 	// ValidatorConfig is the ToolHive TokenValidator configuration
 	ValidatorConfig auth.TokenValidatorConfig
+
+	// SubjectClaim names the claim that holds the caller's stable id. Empty
+	// means "sub".
+	SubjectClaim string
 }
 
 // IsPublicPath checks if a path should bypass authentication.

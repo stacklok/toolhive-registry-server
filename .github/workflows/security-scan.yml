@@ -32,7 +32,7 @@ jobs:
           severity-cutoff: "high"
 
       - name: Upload Grype scan results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         if: always()
         with:
           sarif_file: ${{ steps.grype-scan.outputs.sarif }}
@@ -56,37 +56,28 @@ jobs:
 
       - name: Check for vulnerabilities (with exclusions)
         run: |
-          # The GO-2026-4883 / GO-2026-4887 (docker/docker daemon advisories) are
-          # resolved by the toolhive v0.29.0 bump, which drops github.com/docker/docker
-          # from the build (toolhive migrated to github.com/moby/moby/{client,api},
-          # toolhive#5420) — no suppression needed.
+          # Only vulnerabilities whose vulnerable function this module calls fail
+          # the job, as in govulncheck's own text output. In a finding's trace the
+          # first frame is the vulnerable symbol: it names a function only for a
+          # called symbol, and only a package or module for an advisory the code
+          # imports or requires but does not call. The raw output below lists
+          # those too.
           #
-          # GO-2026-5932 flags golang.org/x/crypto/openpgp as deprecated and unsafe.
-          # It affects all versions with no fix available, and it is pulled in only as
-          # a transitive dependency: govulncheck reports it at the module level with no
-          # called symbol ("in modules you require, but your code doesn't appear to
-          # call"). Suppress it until the dependency drops openpgp from our build.
-          #
-          # GO-2026-6810 (GHSA-mgcc-cww5-fp2q), GO-2026-6811 (GHSA-4w3g-jfj2-cw2q),
-          # GO-2026-6812 (GHSA-vvm8-gf78-28g4) and GO-2026-6813 (GHSA-6mp9-8xrw-74r4)
-          # affect github.com/go-jose/go-jose/v3 (v3.0.5), which has no patched
-          # release; the fixes are in go-jose/v4, which this module already uses.
-          # go-jose/v3 is pulled in only through github.com/stacklok/toolhive's
-          # authserver package, which depends on github.com/ory/fosite@v0.49.0. This
-          # server does not run that auth server: govulncheck reports the four at the
-          # package level with no called symbol ("in packages you import, but your
-          # code doesn't appear to call"). ToolHive suppresses the same four for its
-          # own reachable paths. Remove them once fosite moves to go-jose/v4 and
-          # go-jose/v3 leaves go.mod.
-          IGNORED_VULNS="GO-2026-5932 GO-2026-6810 GO-2026-6811 GO-2026-6812 GO-2026-6813"
+          # IGNORED_VULNS suppresses a called vulnerability by ID. Use it only with
+          # a comment giving the reason and the condition for removing the entry.
+          # It is empty: GO-2026-5932 (x/crypto/openpgp) and GO-2026-6810..6813
+          # (go-jose/v3 via toolhive's authserver and ory/fosite) were suppressed by
+          # ID but are reported without a called function, so the filter skips
+          # them, and it would fail the job if this server ever called one.
+          IGNORED_VULNS=""
 
           # Show the raw output for debugging
           echo "::group::govulncheck raw output"
           cat govulncheck-output.json
           echo "::endgroup::"
 
-          # Extract vulnerability IDs that have actual findings (called symbols)
-          FOUND_VULNS=$(jq -r 'select(.finding != null) | .finding.osv' govulncheck-output.json | sort -u | grep -E '^GO-' || true)
+          # Extract vulnerability IDs whose vulnerable function is called
+          FOUND_VULNS=$(jq -r 'select(.finding != null and (.finding.trace[0].function // "") != "") | .finding.osv' govulncheck-output.json | sort -u | grep -E '^GO-' || true)
 
           if [ -z "$FOUND_VULNS" ]; then
             echo "✅ No vulnerabilities found"

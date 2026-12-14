@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -319,6 +320,27 @@ func TestLoggingMiddleware_AnonymousRequest(t *testing.T) {
 	assert.Equal(t, "10.0.0.1:5555", rec["remote_addr"])
 	require.Contains(t, rec, "duration_ms")
 	require.Contains(t, rec, "response_bytes")
+	assert.NotContains(t, rec, "client_request_id", "no client X-Request-ID, no field")
+}
+
+// TestLoggingMiddleware_ClientRequestIDCapped verifies a client's oversized
+// X-Request-ID is logged capped at 512 bytes.
+//
+//nolint:paralleltest,tparallel // mutates slog.Default()
+func TestLoggingMiddleware_ClientRequestIDCapped(t *testing.T) {
+	wrapped := api.LoggingMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	records := captureSlog(t, func() {
+		req := httptest.NewRequest(http.MethodGet, "/v1/me", nil)
+		req.Header.Set("X-Request-ID", strings.Repeat("a", 600))
+		wrapped.ServeHTTP(httptest.NewRecorder(), req)
+	})
+
+	accessLog := recordsWith(records, "HTTP request")
+	require.Len(t, accessLog, 1)
+	assert.Equal(t, strings.Repeat("a", 512), accessLog[0]["client_request_id"])
 }
 
 // TestLoggingMiddleware_AuthenticatedRequest proves the holder pattern:
@@ -387,7 +409,8 @@ func TestLoggingMiddleware_UsesContextRequestID(t *testing.T) {
 
 	svc := mocks.NewMockRegistryService(gomock.NewController(t))
 	server, err := api.NewServer(svc, stubPages{},
-		api.WithMiddlewares(auditmw.RequestIDMiddleware, api.LoggingMiddleware, auditmw.Middleware(auditCfg, logger)))
+		api.WithMiddlewares(auditmw.RequestIDMiddleware, api.LoggingMiddleware, withAuditActor,
+			auditmw.Middleware(auditCfg, auditmw.NewRecorder(logger, nil))))
 	require.NoError(t, err)
 
 	rr := httptest.NewRecorder()
@@ -405,6 +428,7 @@ func TestLoggingMiddleware_UsesContextRequestID(t *testing.T) {
 	accessLog := recordsWith(records, "HTTP request")
 	require.Len(t, accessLog, 1)
 	assert.Equal(t, id, accessLog[0]["request_id"])
+	assert.Equal(t, "client-chosen", accessLog[0]["client_request_id"])
 	events := auditEvents(t, logFile)
 	require.Len(t, events, 1)
 	assert.Equal(t, id, eventExtra(t, events[0])["request_id"])

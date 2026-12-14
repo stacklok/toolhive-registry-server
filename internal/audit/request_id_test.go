@@ -16,12 +16,11 @@ func TestRequestIDMiddleware_WrapsAuthRejection(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name            string
-		clientID        string
-		wantClientClaim any
+		name     string
+		clientID string
 	}{
-		{name: "without a client id", clientID: "", wantClientClaim: nil},
-		{name: "with a client id", clientID: "client-chosen", wantClientClaim: "client-chosen"},
+		{name: "without a client id", clientID: ""},
+		{name: "with a client id", clientID: "client-chosen"},
 	}
 
 	for _, tt := range tests {
@@ -29,11 +28,10 @@ func TestRequestIDMiddleware_WrapsAuthRejection(t *testing.T) {
 			t.Parallel()
 
 			var buf bytes.Buffer
-			logger := newTestLogger(&buf)
 			rejectingAuth := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusUnauthorized)
 			})
-			handler := RequestIDMiddleware(AuthFailureMiddleware(enabledConfig(), logger)(rejectingAuth))
+			handler := RequestIDMiddleware(RefusalMiddleware(enabledConfig(), newTestRecorder(&buf))(rejectingAuth))
 
 			req := httptest.NewRequest(http.MethodGet, "/v1/sources", nil)
 			if tt.clientID != "" {
@@ -49,10 +47,12 @@ func TestRequestIDMiddleware_WrapsAuthRejection(t *testing.T) {
 
 			var event map[string]any
 			require.NoError(t, json.Unmarshal(buf.Bytes(), &event), buf.String())
-			assert.Equal(t, EventAuthUnauthenticated, event["type"])
+			assert.Equal(t, EventRequestAuthenticate, event["type"])
 			assert.Equal(t, id, event["metadata"].(map[string]any)["extra"].(map[string]any)["request_id"])
-			sourceExtra, _ := event["source"].(map[string]any)["extra"].(map[string]any)
-			assert.Equal(t, tt.wantClientClaim, sourceExtra["request_id"])
+			assert.Nil(t, event["source"].(map[string]any)["extra"], "a refusal records no client claims")
+			if tt.clientID != "" {
+				assert.NotContains(t, buf.String(), tt.clientID)
+			}
 		})
 	}
 }
