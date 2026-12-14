@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5"
 	"go.opentelemetry.io/otel/attribute"
 
@@ -67,7 +66,7 @@ func (s *dbService) updateEntryClaims(ctx context.Context, opts ...service.Optio
 		"duration_ms", time.Since(start).Milliseconds(),
 		"entry_type", options.EntryType,
 		"name", options.Name,
-		"request_id", middleware.GetReqID(ctx))
+		"request_id", requestID(ctx))
 
 	return nil
 }
