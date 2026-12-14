@@ -145,8 +145,8 @@ initContainers: []
 # Supply database passwords through Secret-backed environment variables in
 # `extraEnv`, a PostgreSQL password file, or dynamic authentication.
 # Audit logging is on unless `config.audit.enabled` is `false`. With
-# `auth.mode: anonymous`, the default, the server writes no audit events. See
-# [Audit logging](#audit-logging).
+# `auth.mode: anonymous`, the default, the server writes no request events,
+# only refusals. See [Audit logging](#audit-logging).
 
 config:
   # Sources configuration - at least one source must be configured

@@ -3,14 +3,17 @@ package app
 import (
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/stacklok/toolhive-core/audit"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
@@ -158,6 +161,18 @@ func NewRegistryApp(
 	if err != nil {
 		return nil, fmt.Errorf("failed to create audit logger: %w", err)
 	}
+	auditRecorder := buildAuditRecorder(cfg, auditLogger)
+
+	// closeAudit writes the pending refusal summaries, then closes the audit
+	// logger this app built.
+	closeAudit := func() {
+		if auditRecorder != nil {
+			_ = auditRecorder.Close()
+		}
+		if ownedAuditLogger != nil {
+			_ = ownedAuditLogger.Close()
+		}
+	}
 
 	// Ensure cleanup happens on error
 	var cleanupNeeded = true
@@ -165,9 +180,7 @@ func NewRegistryApp(
 		if !cleanupNeeded {
 			return
 		}
-		if ownedAuditLogger != nil {
-			_ = ownedAuditLogger.Close()
-		}
+		closeAudit()
 		if cfg.storageFactory != nil {
 			cfg.storageFactory.Cleanup()
 		}
@@ -190,7 +203,7 @@ func NewRegistryApp(
 	}
 
 	// Build HTTP server
-	httpServer, err := buildHTTPServer(ctx, cfg, registryService, built.pages, auditLogger)
+	httpServer, err := buildHTTPServer(ctx, cfg, registryService, built.pages, auditRecorder)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build HTTP server: %w", err)
 	}
@@ -205,9 +218,6 @@ func NewRegistryApp(
 	cleanupNeeded = false
 
 	cancelFunc := func() {
-		if ownedAuditLogger != nil {
-			_ = ownedAuditLogger.Close()
-		}
 		if cfg.storageFactory != nil {
 			cfg.storageFactory.Cleanup()
 		}
@@ -224,6 +234,7 @@ func NewRegistryApp(
 		internalHTTPServer: internalHTTPServer,
 		ctx:                appCtx,
 		cancelFunc:         cancelFunc,
+		closeAudit:         sync.OnceFunc(closeAudit),
 	}, nil
 }
 
@@ -569,7 +580,7 @@ func buildHTTPServer(
 	b *registryAppConfig,
 	svc service.RegistryService,
 	pages httpapi.ConsumerPages,
-	auditLogger *auditmw.Logger,
+	auditRecorder *auditmw.Recorder,
 ) (*http.Server, error) {
 	slog.Info("Initializing HTTP server")
 
@@ -609,13 +620,12 @@ func buildHTTPServer(
 		auditCfg = b.config.Audit
 	}
 
-	// Auth failure audit middleware runs BEFORE auth so it can observe 401
-	// rejections that never reach the post-auth audit middleware. This is
-	// critical for SIEM visibility into failed authentication attempts.
-	b.middlewares = append(b.middlewares, auditmw.AuthFailureMiddleware(auditCfg, auditLogger))
+	// The refusal middleware runs before authentication, so it records the
+	// requests authentication refuses, which never reach the audit middleware.
+	b.middlewares = append(b.middlewares, auditmw.RefusalMiddleware(auditCfg, auditRecorder))
 
 	if b.config != nil && b.config.AuthorizationMode() == config.AuthorizationModeCedar {
-		return buildCedarHTTPServer(b, pages, auditCfg, auditLogger)
+		return buildCedarHTTPServer(b, pages, auditCfg, auditRecorder)
 	}
 
 	authMw := auth.WrapWithPublicPaths(b.authMiddleware, publicPaths)
@@ -636,9 +646,9 @@ func buildHTTPServer(
 	// (e.g., super-admin bypass in claim validation) can use IsSuperAdmin(ctx).
 	b.middlewares = append(b.middlewares, auth.ResolveRolesMiddleware(authzCfg))
 
-	// Add audit middleware after auth and roles are resolved so that JWT
-	// claims and roles are available for the audit event subjects.
-	b.middlewares = append(b.middlewares, auditmw.Middleware(auditCfg, auditLogger))
+	// The audit middleware runs after authentication, which stores the
+	// caller's audit Actor in the request context.
+	b.middlewares = append(b.middlewares, auditmw.Middleware(auditCfg, auditRecorder))
 	if auditCfg != nil && auditCfg.Enabled {
 		slog.Info("Audit logging middleware enabled")
 	}
@@ -672,12 +682,12 @@ func buildHTTPServer(
 // admission and authentication, the audit middleware, and the library's
 // routers behind the Cedar authorizer. No roles are resolved.
 func buildCedarHTTPServer(
-	b *registryAppConfig, pages httpapi.ConsumerPages, auditCfg *config.AuditConfig, auditLogger *auditmw.Logger,
+	b *registryAppConfig, pages httpapi.ConsumerPages, auditCfg *config.AuditConfig, auditRecorder *auditmw.Recorder,
 ) (*http.Server, error) {
 	cfg := b.config
 	authMw := auth.WithAnonymousAdmission(auth.WrapWithPublicPaths(b.authMiddleware, []string{"/.well-known"}),
 		cfg.Auth.Mode, cfg.Authorization.AllowAnonymousCatalog)
-	b.middlewares = append(b.middlewares, authMw, auditmw.Middleware(auditCfg, auditLogger))
+	b.middlewares = append(b.middlewares, authMw, auditmw.Middleware(auditCfg, auditRecorder))
 
 	engine := b.policy
 	if engine == nil {
@@ -692,8 +702,8 @@ func buildCedarHTTPServer(
 	opts := cedar.Options{
 		Identity: cedarIdentity, Mappings: cfg.Authorization.CedarMappings(), Challenge: auth.AnonymousChallenge(cfg.Auth),
 	}
-	if auditLogger != nil {
-		opts.OnDecision = admissionAudit(auditLogger)
+	if auditRecorder != nil {
+		opts.OnDecision = auditDecision
 	}
 	authorizer, err := cedar.NewAuthorizer(engine, opts)
 	if err != nil {
@@ -731,17 +741,28 @@ func cedarIdentity(r *http.Request) (cedar.Identity, bool) {
 	return cedar.Identity{Issuer: issuer, Subject: subject, Claims: map[string]any(jwt)}, true
 }
 
-// admissionAudit records each Cedar decision as an audit event.
-func admissionAudit(logger *auditmw.Logger) func(*http.Request, cedar.Decision) {
-	return func(r *http.Request, d cedar.Decision) {
-		decision := "deny"
-		switch {
-		case d.Err != nil:
-			decision = "error"
-		case d.Allowed:
-			decision = "allow"
-		}
-		logger.Admission(r.Context(), r, d.Principal, string(d.Action), d.Resource, d.Revision, decision)
+// auditDecision records a Cedar decision on the request's audit events. Every
+// event carries the policy revision, and a verified caller's events the
+// principal id Cedar evaluated. A deny is a refusal of the Cedar action and
+// resource: an authorization refusal for a verified caller, an
+// authentication refusal for an anonymous one. An allow adds no event of its
+// own, and an evaluation error leaves the request's event, whose 503 makes
+// its outcome error.
+func auditDecision(r *http.Request, d cedar.Decision) {
+	ctx := r.Context()
+	principal := d.Principal
+	if principal == cedar.AnonymousPrincipal {
+		principal = ""
+	}
+	auditmw.RecordPolicyDecision(ctx, principal, d.Revision)
+	target := audit.Target{Type: string(d.Action), ID: d.Resource}
+	switch {
+	case errors.Is(d.Err, cedar.ErrAuthenticationRequired):
+		auditmw.MarkAuthenticationRefusal(ctx, auditmw.ReasonMissingToken, target)
+	case errors.Is(d.Err, cedar.ErrInvalidIdentity):
+		auditmw.MarkAuthenticationRefusal(ctx, auditmw.ReasonInvalidToken, target)
+	case d.Err == nil && !d.Allowed:
+		auditmw.MarkAuthorizationRefusal(ctx, auditmw.ReasonPolicyDenied, target)
 	}
 }
 
@@ -826,6 +847,20 @@ func buildAuditLogger(b *registryAppConfig) (logger, owned *auditmw.Logger, err 
 		return nil, nil, err
 	}
 	return owned, owned, nil
+}
+
+// buildAuditRecorder returns the recorder that builds the server's audit
+// events, or nil when audit is disabled. In anonymous mode, which verifies
+// no caller, it warns once that only refusals are written.
+func buildAuditRecorder(b *registryAppConfig, auditLogger *auditmw.Logger) *auditmw.Recorder {
+	if auditLogger == nil {
+		return nil
+	}
+	if b.config.Auth != nil && b.config.Auth.Mode == config.AuthModeAnonymous {
+		auditLogger.Slog().Warn("Audit logging is enabled, but auth.mode is anonymous: no request events are written; " +
+			"refusals are still written, bounded by the anonymous budget")
+	}
+	return auditmw.NewRecorder(auditLogger, b.meterProvider)
 }
 
 // securityHeadersMiddleware sets baseline security response headers on every request.

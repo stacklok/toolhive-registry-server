@@ -234,15 +234,16 @@ func finishMutation(
 	payload any, status int, err error,
 ) {
 	if postCommitted(err) {
-		observeMutation(r, route, operation)
+		observeMutation(r, route, operation, true)
 		writeJSON(w, CommittedErrorResponse{"mutation committed; follow-up failed", true, payload}, http.StatusServiceUnavailable)
 		return
 	}
 	if err != nil {
+		observeMutation(r, route, operation, false)
 		writeAdminError(w, err)
 		return
 	}
-	observeMutation(r, route, operation)
+	observeMutation(r, route, operation, true)
 	if status == http.StatusNoContent {
 		w.WriteHeader(status)
 		return

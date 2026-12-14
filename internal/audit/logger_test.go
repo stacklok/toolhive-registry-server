@@ -124,14 +124,14 @@ func TestAuditLogger_WriteFailureCounted(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
-	logger := &Logger{logger: newSlogLogger(slog.DiscardHandler, failingWriter{}, true, mp)}
+	auditRec := NewRecorder(&Logger{logger: newSlogLogger(slog.DiscardHandler, failingWriter{}, true, mp)}, nil)
 
 	info := &RouteInfo{EventType: EventSourceList, Target: map[string]string{"method": http.MethodGet, "path": "/v1/sources"}}
 	inner := withRouteInfo(info, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"sources":[]}`))
 	}))
 	rec := httptest.NewRecorder()
-	Middleware(enabledConfig(), logger)(inner).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/sources", nil))
+	Middleware(enabledConfig(), auditRec)(inner).ServeHTTP(rec, asUser(httptest.NewRequest(http.MethodGet, "/v1/sources", nil), "user-1"))
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.JSONEq(t, `{"sources":[]}`, rec.Body.String())

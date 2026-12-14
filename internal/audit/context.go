@@ -14,16 +14,48 @@ type RouteInfo struct {
 	MutationCommitted bool
 	// EventType is the resolved event type for non-upsert routes.
 	EventType string
-	// OnCreate / OnUpdate are set for PUT upsert routes.
-	// The middleware resolves between them using the observed HTTP status:
-	// 201 → OnCreate, anything else → OnUpdate.
+	// OnCreate / OnUpdate are set for PUT upsert routes. A 201 is a create
+	// and any other success an update. A failure is an update only when the
+	// handler recorded that the resource existed before the call (see
+	// RecordUpsertExisted); otherwise, including when the request failed
+	// before the handler could tell, such as on a malformed body, it is a
+	// create.
 	OnCreate string
 	OnUpdate string
+	// Existed records whether an upsert's resource existed before the call;
+	// nil when the handler did not record it.
+	Existed *bool
 	// Target is the pre-populated target map, built at request time from
 	// chi URL params. It always contains "method" and "path"; optionally
 	// "resource_type", "resource_name", "entry_type", "version",
 	// "registry_name", and "namespace".
 	Target map[string]string
+}
+
+// eventType returns the route's event type for a response with status.
+func (info *RouteInfo) eventType(status int) string {
+	if info.OnCreate == "" {
+		return info.EventType
+	}
+	switch {
+	case status == http.StatusCreated:
+		return info.OnCreate
+	case status < http.StatusBadRequest:
+		return info.OnUpdate
+	case info.Existed != nil && *info.Existed:
+		return info.OnUpdate
+	default:
+		return info.OnCreate
+	}
+}
+
+// RecordUpsertExisted records, for an upsert route, whether its resource
+// existed before the call, so a failed create is recorded as a create. It is
+// a no-op outside an audited route.
+func RecordUpsertExisted(ctx context.Context, existed bool) {
+	if info := RouteInfoFromContext(ctx); info != nil {
+		info.Existed = &existed
+	}
 }
 
 // routeInfoCarrier is a mutable holder allocated by Middleware and populated
