@@ -59,6 +59,7 @@ func newTestRegistryApp(t *testing.T, opts ...RegistryAppOptions) *RegistryApp {
 	t.Cleanup(func() {
 		_ = app.components.Sync.Stop()
 		app.cancelFunc()
+		app.closeAudit()
 	})
 	return app
 }

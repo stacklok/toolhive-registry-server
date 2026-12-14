@@ -100,8 +100,9 @@ the rest of the block is kept. Set `config.audit.enabled: false` to turn it off.
 The default applies after `configOverrides` is merged, so an override can set
 `audit.enabled` either way.
 
-The server writes no audit events while `config.auth.mode` is `anonymous`, the
-chart default, so a default install logs none until OAuth is configured.
+While `config.auth.mode` is `anonymous`, the chart default, the server writes
+no request events until OAuth is configured. Refusals, such as a 401 on a route
+that needs a caller, are still written, bounded by the anonymous budget.
 
 ### Config overrides
 

@@ -11,7 +11,10 @@ import (
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/stacklok/toolhive-core/audit"
 	"github.com/stacklok/toolhive/pkg/auth"
+
+	auditmw "github.com/stacklok/toolhive-registry-server/internal/audit"
 )
 
 // errAllProvidersFailed indicates all providers failed during sequential fallback
@@ -33,6 +36,10 @@ type validationResult struct {
 	// Provider is the name of the provider that validated the token
 	Provider string
 
+	// SubjectClaim is the subject claim of the provider that validated the
+	// token.
+	SubjectClaim string
+
 	// Error is set if validation failed
 	Error error
 
@@ -51,8 +58,9 @@ type providerError struct {
 
 // namedValidator pairs a validator with its provider metadata
 type namedValidator struct {
-	Name      string
-	Validator tokenValidatorInterface
+	Name         string
+	SubjectClaim string
+	Validator    tokenValidatorInterface
 }
 
 // defaultRealm is the default protection space identifier
@@ -106,8 +114,9 @@ func newMultiProviderMiddleware(
 		}
 
 		nv := namedValidator{
-			Name:      pc.Name,
-			Validator: validator,
+			Name:         pc.Name,
+			SubjectClaim: pc.SubjectClaim,
+			Validator:    validator,
 		}
 		m.validators = append(m.validators, nv)
 	}
@@ -124,6 +133,11 @@ func (m *multiProviderMiddleware) Middleware(next http.Handler) http.Handler {
 				"error", err,
 				"remote_addr", r.RemoteAddr,
 				"path", r.URL.Path)
+			reason := auditmw.ReasonInvalidToken
+			if r.Header.Get("Authorization") == "" {
+				reason = auditmw.ReasonMissingToken
+			}
+			auditmw.MarkAuthenticationRefusal(r.Context(), reason, audit.Target{})
 			m.writeError(w, http.StatusUnauthorized, errorCodeInvalidRequest, "missing or malformed authorization header")
 			return
 		}
@@ -134,6 +148,7 @@ func (m *multiProviderMiddleware) Middleware(next http.Handler) http.Handler {
 				"error", result.Error,
 				"remote_addr", r.RemoteAddr,
 				"path", r.URL.Path)
+			auditmw.MarkAuthenticationRefusal(r.Context(), auditmw.ReasonInvalidToken, audit.Target{})
 			m.writeError(w, http.StatusUnauthorized, errorCodeInvalidToken, "token validation failed")
 			return
 		}
@@ -152,9 +167,7 @@ func (m *multiProviderMiddleware) Middleware(next http.Handler) http.Handler {
 		// chain runs, so it cannot otherwise reach claims attached below).
 		SetIdentity(r.Context(), sub, user)
 
-		// Store validated claims in request context for downstream authorization
-		ctx := ContextWithClaims(r.Context(), result.Claims)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r.WithContext(ContextWithVerifiedClaims(r.Context(), result.Claims, result.SubjectClaim)))
 	})
 }
 
@@ -174,9 +187,10 @@ func (m *multiProviderMiddleware) validateToken(ctx context.Context, token strin
 		}
 
 		return validationResult{
-			Provider: nv.Name,
-			Claims:   claims,
-			Errors:   providerErrors,
+			Provider:     nv.Name,
+			SubjectClaim: nv.SubjectClaim,
+			Claims:       claims,
+			Errors:       providerErrors,
 		}
 	}
 

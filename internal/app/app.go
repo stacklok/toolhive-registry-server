@@ -23,6 +23,9 @@ type RegistryApp struct {
 	// Lifecycle management
 	ctx        context.Context
 	cancelFunc context.CancelFunc
+	// closeAudit writes pending refusal summaries and closes the audit log
+	// the app owns. Stop calls it once the HTTP servers have drained.
+	closeAudit func()
 }
 
 // Start starts the application components (HTTP server and background sync)
@@ -83,6 +86,10 @@ func (app *RegistryApp) Stop(timeout time.Duration) error {
 		} else {
 			shutdownErr = internalErr
 		}
+	}
+
+	if app.closeAudit != nil {
+		app.closeAudit()
 	}
 
 	if shutdownErr != nil {
