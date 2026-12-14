@@ -100,8 +100,9 @@ the rest of the block is kept. Set `config.audit.enabled: false` to turn it off.
 The default applies after `configOverrides` is merged, so an override can set
 `audit.enabled` either way.
 
-The server writes no audit events while `config.auth.mode` is `anonymous`, the
-chart default, so a default install logs none until OAuth is configured.
+While `config.auth.mode` is `anonymous`, the chart default, the server writes
+no request events until OAuth is configured. Refusals, such as a 401 on a route
+that needs a caller, are still written, bounded by the anonymous budget.
 
 ### Config overrides
 
@@ -135,7 +136,7 @@ The pods' `toolhive.stacklok.dev/config-hash` annotation hashes the rendered
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | affinity | object | `{}` | Node and pod affinity rules for scheduling Registry Server pods. |
-| config | object | `{"auth":{"mode":"anonymous"},"database":{"database":"toolhive_registry","host":"","port":5432,"sslMode":"require","user":"thv_user"},"registries":[{"name":"default","sources":["toolhive"]}],"sources":[{"git":{"branch":"main","path":"pkg/catalog/toolhive/data/registry-upstream.json","repository":"https://github.com/stacklok/toolhive-catalog.git"},"name":"toolhive","syncPolicy":{"interval":"30m"}}]}` | Registry Server application configuration rendered as `config.yaml` in a Kubernetes ConfigMap. Accepts any valid Registry Server configuration field. See [Configuration](https://github.com/stacklok/toolhive-registry-server/blob/main/docs/configuration.md). Supply database passwords through Secret-backed environment variables in `extraEnv`, a PostgreSQL password file, or dynamic authentication. Audit logging is on unless `config.audit.enabled` is `false`: an absent or null `audit` block, or one without `enabled`, renders `enabled: true`. With `auth.mode: anonymous`, the default, the server writes no audit events. See [Audit logging](#audit-logging). |
+| config | object | `{"auth":{"mode":"anonymous"},"database":{"database":"toolhive_registry","host":"","port":5432,"sslMode":"require","user":"thv_user"},"registries":[{"name":"default","sources":["toolhive"]}],"sources":[{"git":{"branch":"main","path":"pkg/catalog/toolhive/data/registry-upstream.json","repository":"https://github.com/stacklok/toolhive-catalog.git"},"name":"toolhive","syncPolicy":{"interval":"30m"}}]}` | Registry Server application configuration rendered as `config.yaml` in a Kubernetes ConfigMap. Accepts any valid Registry Server configuration field. See [Configuration](https://github.com/stacklok/toolhive-registry-server/blob/main/docs/configuration.md). Supply database passwords through Secret-backed environment variables in `extraEnv`, a PostgreSQL password file, or dynamic authentication. Audit logging is on unless `config.audit.enabled` is `false`: an absent or null `audit` block, or one without `enabled`, renders `enabled: true`. With `auth.mode: anonymous`, the default, the server writes no request events, only refusals. See [Audit logging](#audit-logging). |
 | configOverrides | string | `""` | Template string rendered with `tpl` in this chart's context, parsed as YAML and deep-merged over `config` to produce `config.yaml`: maps merge key by key, and a list replaces the list. Lets a parent chart derive configuration from values such as `.Values.global`. It is a single value, so setting it replaces any template a parent chart sets. A template error, or a result that is not a YAML map, fails the render. See [Config overrides](#config-overrides). |
 | extraEnv | list | `[]` | Additional environment variables for the Registry Server container. Use `valueFrom.secretKeyRef` to supply passwords from Kubernetes Secrets. |
 | extraEnvFrom | list | `[]` | ConfigMap or Secret references whose keys become environment variables in the Registry Server container. |

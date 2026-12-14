@@ -20,10 +20,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/stacklok/toolhive-registry-server/database/dbtest"
+	auditmw "github.com/stacklok/toolhive-registry-server/internal/audit"
 	"github.com/stacklok/toolhive-registry-server/internal/auth"
 	"github.com/stacklok/toolhive-registry-server/internal/config"
 	"github.com/stacklok/toolhive-registry-server/internal/db"
 	"github.com/stacklok/toolhive-registry-server/internal/sync/standalone"
+	"github.com/stacklok/toolhive-registry-server/pkg/registry/cedar"
 	"github.com/stacklok/toolhive-registry-server/pkg/registry/persistence"
 	"github.com/stacklok/toolhive-registry-server/pkg/registry/reconcile"
 )
@@ -89,7 +91,7 @@ func withBearerSubjectAuth() RegistryAppOptions {
 					return
 				}
 				claims := jwt.MapClaims{"iss": cedarTestIssuer, "sub": sub}
-				next.ServeHTTP(w, r.WithContext(auth.ContextWithClaims(r.Context(), claims)))
+				next.ServeHTTP(w, r.WithContext(auth.ContextWithVerifiedClaims(r.Context(), claims, "sub")))
 			})
 		}
 		return nil
@@ -180,25 +182,22 @@ func TestNewRegistryApp_CedarModeAnonymousCatalog(t *testing.T) {
 	// Stop sync before closing storage, as RegistryApp.Stop does; closing the
 	// pool under a running sync makes the sync fail.
 	require.NoError(t, app.components.Sync.Stop())
-	app.cancelFunc() // closes the audit log
+	app.cancelFunc()
+	app.closeAudit()
 	events := readJSONLines(t, auditLog)
-	var admissions, deniedReads int
+	var refused []any
 	for _, e := range events {
-		extra, _ := e["metadata"].(map[string]any)
-		switch e["type"] {
-		case "authorization.admission":
-			admissions++
-			fields, _ := extra["extra"].(map[string]any)
-			assert.Contains(t, fields["policy_revision"], "sha256:")
-		case "server.list":
-			if target, _ := e["target"].(map[string]any); target["registry_name"] == "secret" {
-				deniedReads++
-				assert.Equal(t, "denied", e["outcome"])
-			}
-		}
+		assert.Equal(t, auditmw.EventRequestAuthenticate, e["type"], "an allowed anonymous read writes no event")
+		assert.Equal(t, map[string]any{"principal_kind": "anonymous"}, e["subjects"])
+		extra := e["metadata"].(map[string]any)["extra"].(map[string]any)
+		assert.Equal(t, auditmw.ReasonPolicyDenied, extra["reason"])
+		assert.Contains(t, extra["policy_revision"], "sha256:")
+		refused = append(refused, e["target"])
 	}
-	assert.Positive(t, admissions, "Cedar decisions are audited")
-	assert.Equal(t, 1, deniedReads, "the denied consumer read is audited with its own event type")
+	assert.ElementsMatch(t, []any{
+		map[string]any{"type": "catalog.read", "id": `Registry::View::"secret"`},
+		map[string]any{"type": "metadata.read", "id": `Registry::Instance::"catalog"`},
+	}, refused, "each anonymous deny is an authentication refusal of the Cedar action and resource")
 }
 
 func TestNewRegistryApp_CedarModeAdmin(t *testing.T) {
@@ -209,6 +208,8 @@ func TestNewRegistryApp_CedarModeAdmin(t *testing.T) {
 		Realm: "corp", ResourceURL: "https://registry.example.com"}}
 	cfg.Admin = &config.AdminConfig{Enabled: true}
 	cfg.WatchNamespace = "ns-b,ns-a"
+	auditLog := filepath.Join(t.TempDir(), "audit.log")
+	cfg.Audit = &config.AuditConfig{Enabled: true, LogFile: auditLog}
 	require.NoError(t, cfg.ValidateAuthorizationMode(), "the test config is a valid Cedar config")
 	operator := &rejectingOperator{}
 
@@ -241,6 +242,7 @@ func TestNewRegistryApp_CedarModeAdmin(t *testing.T) {
 	// Policy decides admin access.
 	{
 		assert.Equal(t, http.StatusForbidden, serveApp(app, http.MethodGet, "/v1/sources", "alice", "").Code)
+		assert.Equal(t, http.StatusForbidden, serveApp(app, http.MethodGet, "/v1/sources", "alice", "").Code)
 		assert.Equal(t, http.StatusOK, serveApp(app, http.MethodGet, "/v1/sources", "admin", "").Code)
 		assert.Equal(t, http.StatusForbidden, serveApp(app, http.MethodGet, "/v1/registries", "admin", "").Code,
 			"views.read is not granted")
@@ -268,6 +270,12 @@ func TestNewRegistryApp_CedarModeAdmin(t *testing.T) {
 		assert.Greater(t, operator.preflights.Load(), before, "update runs the operator preflight")
 	}
 
+	// A body the library cannot decode is rejected before the backend runs.
+	{
+		rec := serveApp(app, http.MethodPut, "/v1/sources/k8s-malformed", "admin", `{"kubernetes":`)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	}
+
 	// Scope and preflight errors reject the write.
 	{
 		rec := serveApp(app, http.MethodPut, "/v1/sources/k8s-empty", "admin", `{"kubernetes":{"Namespaces":[" "]}}`)
@@ -280,6 +288,69 @@ func TestNewRegistryApp_CedarModeAdmin(t *testing.T) {
 			rec = serveApp(app, http.MethodGet, "/v1/sources/"+name, "admin", "")
 			assert.Equal(t, http.StatusNotFound, rec.Code, "%s was not created", name)
 		}
+	}
+
+	// A deny is one refusal for the user, action and resource; an allow adds
+	// no event of its own.
+	{
+		app.closeAudit()
+		events := readJSONLines(t, auditLog)
+		var refusals, summaries []map[string]any
+		for _, e := range events {
+			assert.NotEqual(t, "authorization.admission", e["type"])
+			subjects := e["subjects"].(map[string]any)
+			extra := e["metadata"].(map[string]any)["extra"].(map[string]any)
+			_, summary := extra["suppressed"]
+			// The bad token is refused by authentication, before Cedar decides.
+			if !summary && extra["reason"] != "unauthenticated" {
+				assert.Contains(t, extra["policy_revision"], "sha256:", "every event Cedar decided carries the policy revision")
+			}
+			if e["type"] != auditmw.EventRequestAuthorize || subjects["user_id"] != "alice" {
+				continue
+			}
+			if summary {
+				summaries = append(summaries, e)
+			} else {
+				refusals = append(refusals, e)
+			}
+		}
+		require.Len(t, refusals, 1, "alice's two denies write one refusal")
+		refusal := refusals[0]
+		assert.Equal(t, "denied", refusal["outcome"])
+		assert.Equal(t, map[string]any{
+			"user_id": "alice", "principal_kind": "user", "issuer": cedarTestIssuer,
+			"cedar_principal": cedar.PrincipalID(cedarTestIssuer, "alice"),
+		}, refusal["subjects"])
+		assert.Equal(t, map[string]any{"type": "sources.read", "id": `Registry::Instance::"catalog"`}, refusal["target"])
+		extra := refusal["metadata"].(map[string]any)["extra"].(map[string]any)
+		assert.Equal(t, auditmw.ReasonPolicyDenied, extra["reason"])
+		require.Len(t, summaries, 1)
+		assert.EqualValues(t, 1, summaries[0]["metadata"].(map[string]any)["extra"].(map[string]any)["suppressed"])
+
+		// A create the library attempted and refused stays a create, and so
+		// does an upsert whose body it could not decode.
+		var failedCreates int
+		for _, e := range events {
+			target, _ := e["target"].(map[string]any)
+			if (target["name"] == "k8s-empty" || target["name"] == "k8s-malformed") && e["type"] != "source.read" {
+				failedCreates++
+				assert.Equal(t, "source.create", e["type"])
+				assert.Equal(t, "failure", e["outcome"])
+				assert.Equal(t, "invalid_request", e["metadata"].(map[string]any)["extra"].(map[string]any)["reason"])
+				assert.NotContains(t, e["metadata"].(map[string]any)["extra"], "mutation_committed")
+			}
+		}
+		assert.Equal(t, 2, failedCreates)
+
+		var allowed int
+		for _, e := range events {
+			if e["type"] == "source.list" && e["subjects"].(map[string]any)["user_id"] == "admin" {
+				allowed++
+				assert.Equal(t, "success", e["outcome"])
+				assert.Equal(t, cedar.PrincipalID(cedarTestIssuer, "admin"), e["subjects"].(map[string]any)["cedar_principal"])
+			}
+		}
+		assert.Equal(t, 1, allowed, "the allowed request has its own event and nothing else")
 	}
 }
 
@@ -381,6 +452,7 @@ func TestNewRegistryApp_AuthorizationModeIsFixed(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 				app.cancelFunc()
+				app.closeAudit()
 			}
 			assert.Equal(t, string(tt.first), recordedMode(t, conn), "the recorded mode never changes")
 		})
