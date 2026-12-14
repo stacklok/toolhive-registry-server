@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/stacklok/toolhive-core/audit"
 )
@@ -153,16 +154,14 @@ func reasonFromStatus(status int) string {
 	}
 }
 
-// maxUserAgentLen is the maximum length for captured User-Agent values
-// to prevent log bloat from malicious clients.
-const maxUserAgentLen = 512
-
-// maxClientRequestIDLen is the maximum length for the captured client
-// X-Request-ID, for the same reason.
-const maxClientRequestIDLen = 512
-
-// maxForwardedForLen is the maximum length for the captured X-Forwarded-For.
-const maxForwardedForLen = 512
+// Caps on the client's claims, in JSON-encoded bytes. The event builder
+// gives source.extra 512 bytes, keys included, and drops a key past that
+// budget, so together these keep every claim whole in the event.
+const (
+	maxClientRequestIDLen = 64
+	maxUserAgentLen       = 160
+	maxForwardedForLen    = 240
+)
 
 // sourceExtraKeyForwardedFor is the source.extra key of the X-Forwarded-For
 // claim.
@@ -185,13 +184,13 @@ func SourceFromRequest(r *http.Request) audit.EventSource {
 	extra := make(map[string]any, 3)
 
 	if id := r.Header.Get(RequestIDHeader); id != "" {
-		extra[audit.SourceExtraKeyRequestID] = truncate(id, maxClientRequestIDLen)
+		extra[audit.SourceExtraKeyRequestID] = capHead(id, maxClientRequestIDLen)
 	}
 	if xff := forwardedForClaim(r.Header); xff != "" {
 		extra[sourceExtraKeyForwardedFor] = xff
 	}
 	if ua := r.Header.Get("User-Agent"); ua != "" {
-		extra[audit.SourceExtraKeyUserAgent] = truncate(ua, maxUserAgentLen)
+		extra[audit.SourceExtraKeyUserAgent] = capHead(ua, maxUserAgentLen)
 	}
 
 	if len(extra) > 0 {
@@ -202,16 +201,17 @@ func SourceFromRequest(r *http.Request) audit.EventSource {
 }
 
 // forwardedForClaim returns the request's X-Forwarded-For entries, every
-// header line joined with ", ". A value over maxForwardedForLen keeps its last
-// bytes, starting at the first whole entry within them, since the entries the
-// proxies nearest the server append are at the end.
+// header line joined with ", ". A value whose JSON encoding is over
+// maxForwardedForLen bytes keeps its last bytes, starting at the first whole
+// entry within them, since the entries the proxies nearest the server append
+// are at the end.
 func forwardedForClaim(h http.Header) string {
 	value := strings.Join(h.Values("X-Forwarded-For"), ", ")
-	if len(value) <= maxForwardedForLen {
+	tail := capTail(value, maxForwardedForLen)
+	if len(tail) == len(value) {
 		return value
 	}
-	cut := len(value) - maxForwardedForLen
-	tail := value[cut:]
+	cut := len(value) - len(tail)
 	// The cut falls on an entry boundary when a separator precedes it.
 	if prev := value[cut-1]; prev == ',' || prev == ' ' {
 		return strings.TrimLeft(tail, ", ")
@@ -222,9 +222,43 @@ func forwardedForClaim(h http.Header) string {
 	return tail
 }
 
-func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
+// capHead returns the longest prefix of s whose JSON encoding takes at most
+// n bytes.
+func capHead(s string, n int) string {
+	used := 0
+	for i, r := range s {
+		used += encodedRuneLen(r)
+		if used > n {
+			return s[:i]
+		}
 	}
 	return s
+}
+
+// capTail returns the longest suffix of s whose JSON encoding takes at most
+// n bytes.
+func capTail(s string, n int) string {
+	used := 0
+	for i := len(s); i > 0; {
+		r, size := utf8.DecodeLastRuneInString(s[:i])
+		used += encodedRuneLen(r)
+		if used > n {
+			return s[i:]
+		}
+		i -= size
+	}
+	return s
+}
+
+// encodedRuneLen returns the bytes r takes inside a JSON string, counted as
+// the event builder counts them; an invalid byte decodes as RuneError.
+func encodedRuneLen(r rune) int {
+	switch {
+	case r == '"' || r == '\\' || r == '\n' || r == '\r' || r == '\t':
+		return 2
+	case r < 0x20, r == '<', r == '>', r == '&', r == '\u2028', r == '\u2029', r == utf8.RuneError:
+		return 6
+	default:
+		return utf8.RuneLen(r)
+	}
 }

@@ -187,9 +187,13 @@ client's claims in `source.extra`:
 
 | Key | Value |
 |-----|-------|
-| `request_id` | The client's `X-Request-ID`, up to 512 bytes. |
-| `x_forwarded_for` | The client's `X-Forwarded-For`, every header line joined with `, `. A value over 512 bytes keeps its last bytes, starting at the first whole entry within them, since the entries the proxies nearest the server append are at the end. |
-| `user_agent` | The client's `User-Agent`, up to 512 bytes. |
+| `request_id` | The client's `X-Request-ID`, up to 64 bytes. |
+| `x_forwarded_for` | The client's `X-Forwarded-For`, every header line joined with `, `. A value over 240 bytes keeps its last bytes, starting at the first whole entry within them, since the entries the proxies nearest the server append are at the end. |
+| `user_agent` | The client's `User-Agent`, up to 160 bytes. |
+
+Lengths are measured as JSON-encoded bytes. Together the three fit the space
+the event gives `source.extra`, so a long value in one never cuts or drops
+another.
 
 ## Example
 

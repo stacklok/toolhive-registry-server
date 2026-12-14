@@ -79,7 +79,7 @@ func TestSourceFromRequest(t *testing.T) {
 			expectUA:    "curl/7.81.0",
 		},
 		{
-			name:        "User-Agent truncated at 512 bytes",
+			name:        "User-Agent capped at maxUserAgentLen bytes",
 			remoteAddr:  "10.0.0.1:54321",
 			userAgent:   strings.Repeat("A", 600),
 			expectValue: "10.0.0.1:54321",
@@ -93,7 +93,7 @@ func TestSourceFromRequest(t *testing.T) {
 			expectReqID: "client-chosen",
 		},
 		{
-			name:        "client X-Request-ID truncated at 512 bytes",
+			name:        "client X-Request-ID capped at maxClientRequestIDLen bytes",
 			remoteAddr:  "10.0.0.1:54321",
 			requestID:   strings.Repeat("r", 600),
 			expectValue: "10.0.0.1:54321",
@@ -156,20 +156,20 @@ func TestSourceFromRequest_ForwardedForCapped(t *testing.T) {
 		}
 		return strings.Join(parts, ", ")
 	}
-	// 43 entries of 12 bytes, joined, are 600 bytes. The last 512 bytes start
-	// inside the seventh entry, so the claim starts at the eighth.
+	// 43 entries of 12 bytes, joined, are 600 bytes. The last 240 bytes start
+	// inside the 26th entry, so the claim keeps the last 17.
 	long := entries(100, 43)
 	require.Len(t, long, 600)
-	// tailOf returns 42 entries of "10.0.0.100" followed by last, joined.
+	// tailOf returns 19 entries of "10.0.0.100" followed by last, joined.
 	tailOf := func(last string) string {
-		return strings.Repeat("10.0.0.100, ", 42) + last
+		return strings.Repeat("10.0.0.100, ", 19) + last
 	}
-	// 512 bytes of whole entries, and 511 bytes that the cut reaches with
+	// 240 bytes of whole entries, and 239 bytes that the cut reaches with
 	// only the separator's space before them.
-	exact := tailOf("10.0.0.1")
-	require.Len(t, exact, 512)
-	afterComma := tailOf("10.0.10")
-	require.Len(t, afterComma, 511)
+	exact := tailOf("10.20.30.101")
+	require.Len(t, exact, maxForwardedForLen)
+	afterComma := tailOf("10.20.30.10")
+	require.Len(t, afterComma, maxForwardedForLen-1)
 
 	tests := []struct {
 		name   string
@@ -187,9 +187,9 @@ func TestSourceFromRequest_ForwardedForCapped(t *testing.T) {
 			expect: "203.0.113.50, 70.41.3.18, 10.0.0.2",
 		},
 		{
-			name:   "600 bytes keep the last whole entries within 512",
+			name:   "600 bytes keep the last whole entries within the cap",
 			lines:  []string{long},
-			expect: entries(107, 36),
+			expect: entries(126, 17),
 		},
 		{
 			name:   "a cut at the start of an entry keeps that entry",
@@ -202,7 +202,7 @@ func TestSourceFromRequest_ForwardedForCapped(t *testing.T) {
 			expect: afterComma,
 		},
 		{
-			name:   "a single entry over 512 bytes keeps its last 512 bytes",
+			name:   "a single entry over the cap keeps its last bytes",
 			lines:  []string{strings.Repeat("x", 600)},
 			expect: strings.Repeat("x", maxForwardedForLen),
 		},
