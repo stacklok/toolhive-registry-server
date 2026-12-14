@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 	"github.com/stacklok/toolhive-core/audit"
 )
@@ -23,10 +22,7 @@ func RequestIDMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := uuid.NewString()
 		w.Header().Set(RequestIDHeader, id)
-		ctx := audit.ContextWithRequestID(r.Context(), id)
-		// Operator logs that read middleware.GetReqID log the same id.
-		ctx = context.WithValue(ctx, middleware.RequestIDKey, id)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r.WithContext(audit.ContextWithRequestID(r.Context(), id)))
 	})
 }
 

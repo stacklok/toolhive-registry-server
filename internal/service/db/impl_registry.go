@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -65,7 +64,7 @@ func (s *dbService) ListRegistries(ctx context.Context) ([]service.RegistryInfo,
 	slog.DebugContext(ctx, "ListRegistries completed",
 		"duration_ms", time.Since(start).Milliseconds(),
 		"count", len(result),
-		"request_id", middleware.GetReqID(ctx))
+		"request_id", requestID(ctx))
 	return result, nil
 }
 
@@ -126,7 +125,7 @@ func (s *dbService) GetRegistryByName(ctx context.Context, name string) (*servic
 	slog.DebugContext(ctx, "GetRegistryByName completed",
 		"duration_ms", time.Since(start).Milliseconds(),
 		"registry", name,
-		"request_id", middleware.GetReqID(ctx))
+		"request_id", requestID(ctx))
 	return registryToInfo(reg, sources), nil
 }
 
@@ -224,7 +223,7 @@ func (s *dbService) createRegistry(
 		"duration_ms", time.Since(start).Milliseconds(),
 		"name", name,
 		"sources", req.Sources,
-		"request_id", middleware.GetReqID(ctx))
+		"request_id", requestID(ctx))
 
 	return newRegistryInfo(inserted, req.Sources), nil
 }
@@ -317,7 +316,7 @@ func (s *dbService) updateRegistry(
 		"duration_ms", time.Since(start).Milliseconds(),
 		"name", name,
 		"sources", req.Sources,
-		"request_id", middleware.GetReqID(ctx))
+		"request_id", requestID(ctx))
 
 	return newRegistryInfo(upserted, req.Sources), nil
 }
@@ -382,7 +381,7 @@ func (s *dbService) deleteRegistry(ctx context.Context, name string) error {
 	slog.InfoContext(ctx, "Registry deleted",
 		"duration_ms", time.Since(start).Milliseconds(),
 		"name", name,
-		"request_id", middleware.GetReqID(ctx))
+		"request_id", requestID(ctx))
 
 	return nil
 }
@@ -474,7 +473,7 @@ func (s *dbService) ListRegistryEntries(ctx context.Context, registryName string
 		"duration_ms", time.Since(start).Milliseconds(),
 		"registry", registryName,
 		"entry_count", len(result),
-		"request_id", middleware.GetReqID(ctx))
+		"request_id", requestID(ctx))
 	return result, nil
 }
 
