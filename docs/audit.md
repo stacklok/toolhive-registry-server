@@ -55,9 +55,11 @@ in `request_id`, so an event can be joined to the access log and to the
 response a client received.
 
 A request id the client sends is never used as the id, because a client can
-choose it. It is recorded as the client's claim in `source.extra.request_id`.
-Behind a proxy that sets its own `X-Request-ID`, that value joins the event
-to the proxy's access log.
+choose it. It is recorded as the client's claim in `source.extra.request_id`,
+and in `client_request_id` on the access log line, whether or not audit is
+enabled. Both are capped at 512 bytes. Behind a proxy that sets its own
+`X-Request-ID`, that value joins the event and the access log line to the
+proxy's access log.
 
 ## Source
 
