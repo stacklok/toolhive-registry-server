@@ -218,8 +218,9 @@ func LoggingMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// maxClientRequestIDLen caps the client's X-Request-ID in the access log, as
-// audit events cap it, so a client cannot bloat every log line.
+// maxClientRequestIDLen caps the client's X-Request-ID in the access log, so
+// a client cannot bloat every log line. The audit claim has its own, smaller
+// cap set by the event's source.extra budget.
 const maxClientRequestIDLen = 512
 
 // openAPIDocument renders the OpenAPI document once. swag.ReadDoc rewrites
