@@ -118,23 +118,27 @@ BEGIN
 END
 $$;
 
--- Grant permissions on existing tables to application role if it exists
--- This allows normal operations with limited privileges
-GRANT SELECT ON ALL TABLES    IN SCHEMA public TO toolhive_registry_server;
-GRANT INSERT ON ALL TABLES    IN SCHEMA public TO toolhive_registry_server;
-GRANT UPDATE ON ALL TABLES    IN SCHEMA public TO toolhive_registry_server;
-GRANT DELETE ON ALL TABLES    IN SCHEMA public TO toolhive_registry_server;
+-- Grant the application role access to the schema the migration runs in
+-- (current_schema(): public by default, or the configured database.schema).
+-- Statements are built with format() so the schema name is quoted correctly.
+DO $$
+DECLARE
+    target_schema TEXT := current_schema();
+BEGIN
+    -- The application role must be able to resolve names in the schema.
+    EXECUTE format('GRANT USAGE ON SCHEMA %I TO toolhive_registry_server', target_schema);
 
--- Grant permissions on existing sequences to application role
-GRANT USAGE  ON ALL SEQUENCES IN SCHEMA public TO toolhive_registry_server;
-GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO toolhive_registry_server;
+    -- Grant permissions on existing tables to application role
+    -- This allows normal operations with limited privileges
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %I TO toolhive_registry_server', target_schema);
 
--- Grant permissions on future tables to application role
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO toolhive_registry_server;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT INSERT ON TABLES TO toolhive_registry_server;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT UPDATE ON TABLES TO toolhive_registry_server;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT DELETE ON TABLES TO toolhive_registry_server;
+    -- Grant permissions on existing sequences to application role
+    EXECUTE format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA %I TO toolhive_registry_server', target_schema);
 
--- Grant permissions on future sequences to application role
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE  ON SEQUENCES TO toolhive_registry_server;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON SEQUENCES TO toolhive_registry_server;
+    -- Grant permissions on future tables to application role
+    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO toolhive_registry_server', target_schema);
+
+    -- Grant permissions on future sequences to application role
+    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT USAGE, SELECT ON SEQUENCES TO toolhive_registry_server', target_schema);
+END
+$$;

@@ -3234,3 +3234,84 @@ auth:
 		})
 	}
 }
+
+func TestDatabaseSchemaValidation(t *testing.T) {
+	t.Parallel()
+
+	newConfig := func(schema string) *Config {
+		return &Config{
+			Sources: []SourceConfig{{
+				Name:       "test-registry",
+				File:       &FileConfig{Path: "/data/registry.json"},
+				SyncPolicy: &SyncPolicyConfig{Interval: "30m"},
+			}},
+			Registries: []RegistryConfig{{Name: "default", Sources: []string{"test-registry"}}},
+			Auth:       &AuthConfig{Mode: AuthModeAnonymous},
+			Database: &DatabaseConfig{
+				Host:     "localhost",
+				Port:     5432,
+				User:     "testuser",
+				Database: "testdb",
+				Schema:   schema,
+			},
+		}
+	}
+
+	tests := []struct {
+		name    string
+		schema  string
+		wantErr string
+	}{
+		{name: "unset uses the default search path", schema: ""},
+		{name: "valid schema", schema: "registry"},
+		{name: "upper case is rejected", schema: "Registry", wantErr: "database.schema"},
+		{name: "quote is rejected", schema: `a"b`, wantErr: "database.schema"},
+		{name: "system prefix is rejected", schema: "pg_registry", wantErr: "reserved"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := newConfig(tt.schema).validate()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+func TestViperEnvOverrideDatabaseSchema(t *testing.T) {
+	// The YAML does not mention database.schema: the environment variable must
+	// still take effect, and an unset variable leaves the schema empty.
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	yamlContent := `sources:
+  - name: test-registry
+    type: file
+    file:
+      path: /data/registry.json
+    syncPolicy:
+      interval: "30m"
+registries:
+  - name: default
+    sources: ["test-registry"]
+auth:
+  mode: anonymous
+database:
+  host: localhost
+  port: 5432
+  user: testuser
+  database: testdb
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(yamlContent), 0600))
+
+	cfg, err := LoadConfig(WithConfigPath(configPath))
+	require.NoError(t, err)
+	assert.Empty(t, cfg.Database.Schema, "an unset schema stays empty")
+
+	t.Setenv("THV_REGISTRY_DATABASE_SCHEMA", "registry")
+	cfg, err = LoadConfig(WithConfigPath(configPath))
+	require.NoError(t, err)
+	assert.Equal(t, "registry", cfg.Database.Schema)
+}

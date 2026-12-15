@@ -14,7 +14,7 @@ var MigrationsFS = migrationsFS
 // for MigrateUp, as MigrateUp does before migrating. The gap lets a test start
 // another replica's migration between the two steps.
 func CheckBeforeMigrating(ctx context.Context, db *pgx.Conn, connected chan<- struct{}, ready <-chan struct{}) error {
-	m, driver, err := openMigrate(db.Config().ConnString())
+	m, driver, err := openMigrate(ctx, db.Config().ConnString())
 	close(connected)
 	if err != nil {
 		return err

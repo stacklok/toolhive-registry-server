@@ -22,6 +22,7 @@ The ToolHive Registry API server requires PostgreSQL for storing registry state 
 | `password` | string | No | - | Database password for the application user. Alternative to pgpass. Mutually exclusive with `dynamicAuth`. |
 | `migrationPassword` | string | No | - | Database password for the migration user. Defaults to `password` when `migrationUser` equals `user`. Mutually exclusive with `dynamicAuth`. |
 | `database` | string | Yes | - | Database name |
+| `schema` | string | No | the database's default (`public`) | Schema that holds the registry's tables, types and migration version table. Created by the migration when missing. See [Using a dedicated schema](#using-a-dedicated-schema) |
 | `sslMode` | string | No | `require` | SSL mode (`disable`, `require`, `verify-ca`, `verify-full`) |
 | `maxOpenConns` | int | No | `25` | Maximum number of open connections to the database |
 | `maxIdleConns` | int | No | `5` | Maximum number of idle connections in the pool |
@@ -88,7 +89,8 @@ Each user's password comes from the config, the environment or the pgpass file (
 - own the registry's tables, because migrations alter them. Run every migration as the same
   user (or as a member of the role that owns the tables); if you change it, transfer ownership
   first with `REASSIGN OWNED BY old_migrator TO new_migrator`.
-- have `CREATE` on the `public` schema.
+- have `CREATE` on the `public` schema, or on the configured `schema` (or on the
+  database, so the migration can create it).
 - on the first install, have `CREATEROLE`, because the first migration creates the
   `toolhive_registry_server` role. If the role already exists (for example, created by
   [`prime-db`](#option-1-using-prime-db-command-recommended) run as an administrator),
@@ -103,7 +105,55 @@ Each user's password comes from the config, the environment or the pgpass file (
   tables. PostgreSQL grants `TEMPORARY` to `PUBLIC` by default, so this matters only if
   your database revokes it; without it every sync fails with `permission denied to create
   temporary tables`.
-- have `CONNECT` on the database and `USAGE` on the `public` schema.
+- have `CONNECT` on the database and `USAGE` on the `public` schema. For a
+  configured `schema`, migration 1 grants `USAGE` on it to `toolhive_registry_server`.
+
+### Using a dedicated schema
+
+By default the registry uses the database's default search path, which resolves
+to the `public` schema. Set `schema` to keep the registry in a schema of its own,
+for example to share one database with other applications:
+
+```yaml
+database:
+  host: postgres.example.com
+  port: 5432
+  user: registry_app
+  migrationUser: registry_migrator
+  database: platform
+  schema: registry
+```
+
+With `schema` set:
+
+- The migration creates the schema if it does not exist. An existing schema is
+  used as it is, so a DBA can create it first and give the migration user
+  `CREATE` on that schema instead of on the database. Otherwise the migration
+  user needs `CREATE` on the database.
+- The tables, enum types and golang-migrate's `schema_migrations` table all live
+  in the schema. The server and the migrations set the connection's
+  `search_path` to the schema only, so nothing in `public` is read or written.
+- Migration 1 grants `USAGE` on the schema, and `SELECT`, `INSERT`, `UPDATE` and
+  `DELETE` on its tables, to `toolhive_registry_server`. The application user
+  must be a member of that role, as with `public`.
+- The schema name is a lower-case identifier of up to 63 characters (letters,
+  digits and underscores, not starting with a digit), and cannot start with
+  `pg_`.
+- `toolhive_registry_server` is a role, which PostgreSQL shares across a whole
+  cluster. Two registries in different schemas or databases of one cluster
+  share it, and rolling the migrations back in one of them fails while the
+  other still depends on it.
+
+Existing deployments are unaffected: leaving `schema` unset keeps the registry
+in `public`. Setting `schema` on a deployment that already has data does not
+move that data. The server migrates the new schema from scratch and leaves the
+old tables where they are.
+
+The `search_path` is set with a startup parameter on the migration connection
+and with `SET` after each pooled connection opens. A connection pooler in
+transaction mode, such as PgBouncer, may drop a startup parameter; allow it
+with `ignore_startup_parameters = search_path` or connect to PostgreSQL
+directly for migrations.
 
 ### Security Best Practices
 

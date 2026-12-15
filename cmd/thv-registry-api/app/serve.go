@@ -211,12 +211,19 @@ func buildMigrationConnString(ctx context.Context, dbCfg *config.DatabaseConfig)
 	if err != nil {
 		return "", fmt.Errorf("failed to build migration connection string: %w", err)
 	}
+	// Without a token, fall back to the static password / PGPASSFILE.
+	connString := corePgCfg.MigrationConnectionString()
 	if token != "" {
-		return corePgCfg.BuildConnectionStringWithAuth(user, token), nil
+		connString = corePgCfg.BuildConnectionStringWithAuth(user, token)
 	}
 
-	// Static password / PGPASSFILE fallback.
-	return corePgCfg.MigrationConnectionString(), nil
+	// A configured schema becomes the connection's search_path, so the
+	// migrations and the version table land in it.
+	connString, err = database.WithSchema(connString, dbCfg.Schema)
+	if err != nil {
+		return "", fmt.Errorf("failed to build migration connection string: %w", err)
+	}
+	return connString, nil
 }
 
 // runMigrations executes database migrations on startup
