@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stacklok/toolhive-core/postgres"
 
+	"github.com/stacklok/toolhive-registry-server/database"
 	"github.com/stacklok/toolhive-registry-server/internal/db"
 	"github.com/stacklok/toolhive-registry-server/internal/telemetry"
 )
@@ -634,6 +635,13 @@ type DatabaseConfig struct {
 	// Database is the database name
 	Database string `yaml:"database"`
 
+	// Schema is the PostgreSQL schema that holds the registry's tables, types
+	// and migration version table. When empty the server uses the database's
+	// default search path, which resolves to the public schema.
+	// A configured schema is created before migrating when it is missing, so
+	// the registry can share a database with other applications.
+	Schema string `yaml:"schema,omitempty"`
+
 	// SSLMode is the SSL mode for the connection (disable, require, verify-ca, verify-full)
 	SSLMode string `yaml:"sslMode,omitempty"`
 
@@ -779,7 +787,7 @@ func (d *DatabaseConfig) ToCorePostgresConfig() (*postgres.Config, error) {
 // the PostgreSQL password file (PGPASSFILE, or ~/.pgpass when unset). It returns
 // an empty string when no file or matching entry is found, mirroring pgx's own
 // pgpass fallback for callers that hand it a full DSN.
-func resolvePgpassPassword(host string, port int, database, user string) string {
+func resolvePgpassPassword(host string, port int, dbName, user string) string {
 	path := os.Getenv("PGPASSFILE")
 	if path == "" {
 		home, err := os.UserHomeDir()
@@ -794,7 +802,7 @@ func resolvePgpassPassword(host string, port int, database, user string) string 
 		return ""
 	}
 
-	return passfile.FindPassword(host, strconv.Itoa(port), database, user)
+	return passfile.FindPassword(host, strconv.Itoa(port), dbName, user)
 }
 
 // LoadConfig loads and parses configuration from a YAML file with environment variable support.
@@ -832,12 +840,14 @@ func LoadConfig(opts ...Option) (*Config, error) {
 	// e.g., database.host becomes THV_REGISTRY_DATABASE_HOST
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 
-	// Register password keys so AutomaticEnv can override them even when
-	// they are absent from the YAML config file. Without this, Viper does
-	// not recognize the keys and THV_REGISTRY_DATABASE_PASSWORD /
-	// THV_REGISTRY_DATABASE_MIGRATIONPASSWORD would be silently ignored.
+	// Register the password and schema keys so AutomaticEnv can override them
+	// even when they are absent from the YAML config file. Without this, Viper
+	// does not recognize the keys and THV_REGISTRY_DATABASE_PASSWORD,
+	// THV_REGISTRY_DATABASE_MIGRATIONPASSWORD and THV_REGISTRY_DATABASE_SCHEMA
+	// would be silently ignored.
 	v.SetDefault("database.password", "")
 	v.SetDefault("database.migrationPassword", "")
+	v.SetDefault("database.schema", "")
 
 	// Read config file
 	if err := v.ReadInConfig(); err != nil {
@@ -1243,6 +1253,9 @@ func (c *Config) validateStorageConfig() error {
 	}
 	if c.Database.Database == "" {
 		return fmt.Errorf("database.database is required")
+	}
+	if err := database.ValidateSchemaName(c.Database.Schema); err != nil {
+		return fmt.Errorf("database.schema: %w", err)
 	}
 	if c.Database.MaxMetaSize != nil && *c.Database.MaxMetaSize <= 0 {
 		return fmt.Errorf("database.maxMetaSize must be greater than zero")

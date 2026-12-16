@@ -42,8 +42,8 @@ func WithTracer(tracer trace.Tracer) DatabaseFactoryOption {
 // It establishes a connection pool to the configured PostgreSQL database via
 // the shared toolhive-core postgres package. Dynamic authentication (e.g. AWS
 // RDS IAM) is wired automatically by postgres.NewPool when configured; this
-// factory only supplies the AfterConnect hook that registers the schema's
-// custom enum-array codecs.
+// factory only supplies the AfterConnect hook that selects the configured
+// schema and registers its custom enum-array codecs.
 func NewDatabaseFactory(ctx context.Context, cfg *config.Config, opts ...DatabaseFactoryOption) (*DatabaseFactory, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("config cannot be nil")
@@ -60,8 +60,10 @@ func NewDatabaseFactory(ctx context.Context, cfg *config.Config, opts ...Databas
 		return nil, fmt.Errorf("failed to build database configuration: %w", err)
 	}
 
+	// The configured schema is selected before the enum-array codecs are
+	// resolved, because they are looked up by type name.
 	pool, err := corepg.NewPool(ctx, corePgCfg,
-		corepg.WithAfterConnect(schemadb.RegisterEnumArrayCodecs),
+		corepg.WithAfterConnect(schemadb.AfterConnect(cfg.Database.Schema)),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create database connection pool: %w", err)

@@ -500,6 +500,7 @@ database:
   user: registry_app
   migrationUser: registry_migrator            # Optional
   database: toolhive_registry
+  schema: registry                            # Optional, default: the database's default (public)
   sslMode: require                            # disable, require, verify-ca, verify-full
   maxOpenConns: 25                            # Optional
   maxIdleConns: 5                             # Optional

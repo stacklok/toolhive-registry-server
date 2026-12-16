@@ -398,12 +398,12 @@ const RequiredSchemaVersion = 29
 
 func requireSchema(ctx context.Context, tx pgx.Tx) error {
 	// Held for the whole transaction; never cache compatibility across writes.
-	if _, err := tx.Exec(ctx, `LOCK TABLE public.schema_migrations IN SHARE MODE`); err != nil {
+	if _, err := tx.Exec(ctx, `LOCK TABLE schema_migrations IN SHARE MODE`); err != nil {
 		return fmt.Errorf("%w: schema compatibility unavailable; upgrade offline", classify(err))
 	}
 	var version int
 	var dirty bool
-	err := tx.QueryRow(ctx, `SELECT version, dirty FROM public.schema_migrations`).Scan(&version, &dirty)
+	err := tx.QueryRow(ctx, `SELECT version, dirty FROM schema_migrations`).Scan(&version, &dirty)
 	if err != nil {
 		return fmt.Errorf("%w: schema compatibility unavailable; upgrade offline", classify(err))
 	}
