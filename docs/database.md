@@ -126,10 +126,15 @@ database:
 
 With `schema` set:
 
-- The migration creates the schema if it does not exist. An existing schema is
-  used as it is, so a DBA can create it first and give the migration user
-  `CREATE` on that schema instead of on the database. Otherwise the migration
-  user needs `CREATE` on the database.
+- The server (on startup) and `migrate up` create the schema if it does not
+  exist, before running the migrations. Otherwise the migration user needs
+  `CREATE` on the database. An existing schema is used as it is, so a DBA can
+  create it first instead, owned by the migration user:
+  `CREATE SCHEMA registry AUTHORIZATION registry_migrator`. The migration user
+  must own the schema (or hold `USAGE` on it `WITH GRANT OPTION`) so migration 1
+  can grant `USAGE` to `toolhive_registry_server`; with only `CREATE` on it,
+  PostgreSQL skips that grant with a warning and the server cannot read its own
+  tables.
 - The tables, enum types and golang-migrate's `schema_migrations` table all live
   in the schema. The server and the migrations set the connection's
   `search_path` to the schema only, so nothing in `public` is read or written.
@@ -141,8 +146,11 @@ With `schema` set:
   `pg_`.
 - `toolhive_registry_server` is a role, which PostgreSQL shares across a whole
   cluster. Two registries in different schemas or databases of one cluster
-  share it, and rolling the migrations back in one of them fails while the
-  other still depends on it.
+  share it, so each registry's application user can read and write the other
+  registry's tables. A schema keeps the registry apart from other applications,
+  not from another registry; give registries that must not see each other
+  separate clusters. Rolling the migrations back in one of them also fails at
+  `DROP ROLE` while the other still depends on the role.
 
 Existing deployments are unaffected: leaving `schema` unset keeps the registry
 in `public`. Setting `schema` on a deployment that already has data does not
@@ -150,10 +158,11 @@ move that data. The server migrates the new schema from scratch and leaves the
 old tables where they are.
 
 The `search_path` is set with a startup parameter on the migration connection
-and with `SET` after each pooled connection opens. A connection pooler in
-transaction mode, such as PgBouncer, may drop a startup parameter; allow it
-with `ignore_startup_parameters = search_path` or connect to PostgreSQL
-directly for migrations.
+and with `SET` once per pooled connection. Both need a direct connection to
+PostgreSQL or a pooler in session mode. A pooler in transaction mode does not
+keep a `SET` across transactions, and one that drops the startup parameter
+(PgBouncer's `ignore_startup_parameters = search_path`) makes the migrations run
+in `public` instead of the schema.
 
 ### Security Best Practices
 

@@ -29,13 +29,7 @@ const LatestSchemaVersion uint = 29
 // GetMigrate creates a new migrate instance using the embedded migrations.
 // It bypasses the migration preconditions; prefer MigrateUp, MigrateUpTo and
 // MigrateDown.
-//
-// A connection string whose search_path names a schema (see WithSchema) gets
-// that schema created first when it is missing.
 func GetMigrate(connString string) (*migrate.Migrate, error) {
-	if err := ensureSchema(context.Background(), connString); err != nil {
-		return nil, err
-	}
 	sourceDriver, err := migrationSource()
 	if err != nil {
 		return nil, err
@@ -54,7 +48,7 @@ func GetMigrate(connString string) (*migrate.Migrate, error) {
 // migration preconditions and returns an error wrapping ErrPrecondition,
 // without changing the database, when one fails.
 func MigrateUp(ctx context.Context, db *pgx.Conn) error {
-	m, driver, err := openMigrate(ctx, db.Config().ConnString())
+	m, driver, err := openMigrate(db.Config().ConnString())
 	if err != nil {
 		return err
 	}
@@ -74,7 +68,7 @@ func MigrateUp(ctx context.Context, db *pgx.Conn) error {
 // MigrateUpTo moves the schema to target, after the same precondition checks
 // as MigrateUp for the versions it crosses.
 func MigrateUpTo(ctx context.Context, db *pgx.Conn, target uint) error {
-	m, driver, err := openMigrate(ctx, db.Config().ConnString())
+	m, driver, err := openMigrate(db.Config().ConnString())
 	if err != nil {
 		return err
 	}
@@ -92,7 +86,7 @@ func MigrateUpTo(ctx context.Context, db *pgx.Conn, target uint) error {
 // MigrateDown reverts the last steps migrations, after checking the migration
 // preconditions for the versions it would cross.
 func MigrateDown(ctx context.Context, db *pgx.Conn, steps int) error {
-	m, driver, err := openMigrate(ctx, db.Config().ConnString())
+	m, driver, err := openMigrate(db.Config().ConnString())
 	if err != nil {
 		return err
 	}
@@ -112,10 +106,7 @@ func MigrateDown(ctx context.Context, db *pgx.Conn, steps int) error {
 // openMigrate is GetMigrate that also returns the database driver, so the
 // caller can hold golang-migrate's migration lock. Closing the Migrate closes
 // the driver.
-func openMigrate(ctx context.Context, connString string) (*migrate.Migrate, migratedb.Driver, error) {
-	if err := ensureSchema(ctx, connString); err != nil {
-		return nil, nil, err
-	}
+func openMigrate(connString string) (*migrate.Migrate, migratedb.Driver, error) {
 	src, err := migrationSource()
 	if err != nil {
 		return nil, nil, err

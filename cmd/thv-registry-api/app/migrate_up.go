@@ -70,10 +70,9 @@ func runMigrateUp(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
-	// Connect to database
-	conn, err := pgx.Connect(ctx, connString)
+	conn, err := connectForMigration(ctx, connString, cfg.Database.Schema)
 	if err != nil {
-		return fmt.Errorf("failed to connect to database: %w", err)
+		return err
 	}
 	defer func() {
 		if closeErr := conn.Close(ctx); closeErr != nil {

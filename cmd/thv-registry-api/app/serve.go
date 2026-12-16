@@ -226,6 +226,23 @@ func buildMigrationConnString(ctx context.Context, dbCfg *config.DatabaseConfig)
 	return connString, nil
 }
 
+// connectForMigration creates the configured schema when it is missing, since
+// golang-migrate creates its version table in it before any migration runs,
+// logs the current schema version and opens the migration connection.
+func connectForMigration(ctx context.Context, connString, schema string) (*pgx.Conn, error) {
+	if err := database.EnsureSchema(ctx, connString, schema); err != nil {
+		return nil, err
+	}
+	if version, _, err := database.GetVersion(connString); err == nil {
+		slog.Info("Current database schema version", "version", version)
+	}
+	conn, err := pgx.Connect(ctx, connString)
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect to database: %w", err)
+	}
+	return conn, nil
+}
+
 // runMigrations executes database migrations on startup
 func runMigrations(ctx context.Context, cfg *config.Config) error {
 	connString, err := buildMigrationConnString(ctx, cfg.Database)
@@ -236,16 +253,9 @@ func runMigrations(ctx context.Context, cfg *config.Config) error {
 	// Log which user is running migrations
 	slog.Info("Running migrations as user", "user", cfg.Database.GetMigrationUser())
 
-	// Get current version before migrations
-	currentVersion, _, versionErr := database.GetVersion(connString)
-	if versionErr == nil {
-		slog.Info("Current database schema version", "version", currentVersion)
-	}
-
-	// Connect to database
-	conn, err := pgx.Connect(ctx, connString)
+	conn, err := connectForMigration(ctx, connString, cfg.Database.Schema)
 	if err != nil {
-		return fmt.Errorf("failed to connect to database: %w", err)
+		return err
 	}
 	defer func() {
 		if closeErr := conn.Close(ctx); closeErr != nil {

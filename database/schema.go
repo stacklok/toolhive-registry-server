@@ -12,9 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// DefaultSchema is the schema the registry uses when none is configured.
-const DefaultSchema = "public"
-
 // SQLSTATE codes a concurrent CREATE SCHEMA can fail with.
 const (
 	sqlStateDuplicateSchema = "42P06"
@@ -29,9 +26,9 @@ const maxSchemaNameLen = 63
 var schemaNamePattern = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
 // ValidateSchemaName reports whether name can be used as the registry schema.
-// An empty name means DefaultSchema and is valid. PostgreSQL reserves the pg_
-// prefix for system schemas, and information_schema belongs to the system, so
-// neither can be created.
+// An empty name means the connection's default search_path and is valid.
+// PostgreSQL reserves the pg_ prefix for system schemas, and information_schema
+// belongs to the system, so neither can be created.
 func ValidateSchemaName(name string) error {
 	if name == "" {
 		return nil
@@ -70,53 +67,37 @@ func WithSchema(connString, schema string) (string, error) {
 	return u.String(), nil
 }
 
-// SetSearchPath returns a pool AfterConnect hook that points each new
-// connection at schema. An empty schema returns nil: the connection keeps the
-// server's default search_path. Run it before any hook that resolves types by
-// name.
-func SetSearchPath(schema string) (func(ctx context.Context, conn *pgx.Conn) error, error) {
-	if schema == "" {
-		return nil, nil
+// AfterConnect returns the pool AfterConnect hook that prepares each new
+// connection: it points the connection at schema, then registers the enum
+// array codecs, which resolve types by name through the search path. An empty
+// schema keeps the server's default search_path, so no SET is sent.
+func AfterConnect(schema string) func(ctx context.Context, conn *pgx.Conn) error {
+	var setSearchPath string
+	if schema != "" {
+		setSearchPath = "SET search_path TO " + pgx.Identifier{schema}.Sanitize()
 	}
-	if err := ValidateSchemaName(schema); err != nil {
-		return nil, err
-	}
-	stmt := "SET search_path TO " + pgx.Identifier{schema}.Sanitize()
 	return func(ctx context.Context, conn *pgx.Conn) error {
-		if _, err := conn.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("failed to set the search path to schema %q: %w", schema, err)
+		if setSearchPath != "" {
+			if _, err := conn.Exec(ctx, setSearchPath); err != nil {
+				return fmt.Errorf("failed to set the search path to schema %q: %w", schema, err)
+			}
 		}
-		return nil
-	}, nil
+		return RegisterEnumArrayCodecs(ctx, conn)
+	}
 }
 
-// schemaToCreate returns the schema a connection string selects through its
-// search_path, or "" when it selects none or selects DefaultSchema. A string
-// pgx cannot parse selects none: golang-migrate reports that error itself.
-func schemaToCreate(connString string) (string, error) {
-	cfg, err := pgx.ParseConfig(connString)
-	if err != nil {
-		return "", nil //nolint:nilerr // reported when the connection is opened
-	}
-	schema := strings.TrimSpace(cfg.RuntimeParams["search_path"])
-	if schema == "" || schema == DefaultSchema {
-		return "", nil
+// EnsureSchema creates schema if it is missing, so the migrations can run in
+// it: golang-migrate creates its version table before any migration runs. An
+// empty schema does nothing. An existing schema is left as it is, so a
+// migration role without CREATE on the database can use a schema a DBA created
+// first, provided the migration role owns it (see docs/database.md). It runs
+// on a connection of its own, which commits the schema before the migrations
+// open theirs.
+func EnsureSchema(ctx context.Context, connString, schema string) error {
+	if schema == "" {
+		return nil
 	}
 	if err := ValidateSchemaName(schema); err != nil {
-		return "", err
-	}
-	return schema, nil
-}
-
-// ensureSchema creates the schema a connection string selects through its
-// search_path, if it is missing. golang-migrate creates its version table
-// before any migration runs, so the schema has to exist first. It runs on a
-// connection of its own so the schema is committed before golang-migrate opens
-// its connection. An existing schema is left as it is, and the migration role
-// then needs no CREATE privilege on the database.
-func ensureSchema(ctx context.Context, connString string) error {
-	schema, err := schemaToCreate(connString)
-	if err != nil || schema == "" {
 		return err
 	}
 	conn, err := pgx.Connect(ctx, connString)

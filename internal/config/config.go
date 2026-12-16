@@ -638,7 +638,7 @@ type DatabaseConfig struct {
 	// Schema is the PostgreSQL schema that holds the registry's tables, types
 	// and migration version table. When empty the server uses the database's
 	// default search path, which resolves to the public schema.
-	// A configured schema is created by the migration when it is missing, so
+	// A configured schema is created before migrating when it is missing, so
 	// the registry can share a database with other applications.
 	Schema string `yaml:"schema,omitempty"`
 

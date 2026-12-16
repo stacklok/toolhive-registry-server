@@ -83,11 +83,13 @@ func TestWithSchema(t *testing.T) {
 	})
 }
 
-// connectInSchema opens a connection whose search_path is schema.
+// connectInSchema creates schema when it is missing, as the server does before
+// migrating, and opens a connection whose search_path is schema.
 func connectInSchema(ctx context.Context, t *testing.T, base *pgx.Conn, schema string) *pgx.Conn {
 	t.Helper()
 	connString, err := database.WithSchema(base.Config().ConnString(), schema)
 	require.NoError(t, err)
+	require.NoError(t, database.EnsureSchema(ctx, connString, schema))
 	conn, err := pgx.Connect(ctx, connString)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close(context.WithoutCancel(ctx)) })
@@ -109,7 +111,7 @@ func TestMigrateUpInSchema(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	conn := connectInSchema(ctx, t, base, "registry")
-	require.NoError(t, database.MigrateUp(ctx, conn), "the schema is created by the migration")
+	require.NoError(t, database.MigrateUp(ctx, conn))
 
 	// Everything lands in the schema; nothing is left in public.
 	assert.Positive(t, queryInt(ctx, t, base,
@@ -138,20 +140,83 @@ func TestMigrateUpInSchema(t *testing.T) {
 	require.NoError(t, database.MigrateUp(ctx, conn))
 }
 
-func TestMigrateUpToleratesExistingSchema(t *testing.T) {
+func TestEnsureSchema(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	base, cleanup := dbtest.SetupTestDBContainer(t, ctx)
+	t.Cleanup(cleanup)
+	connString := base.Config().ConnString()
+	countSchemas := func(name string) int {
+		return queryInt(ctx, t, base, `SELECT count(*) FROM pg_namespace WHERE nspname = $1`, name)
+	}
+
+	t.Run("empty schema does nothing", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, database.EnsureSchema(ctx, connString, ""))
+	})
+
+	t.Run("creates a missing schema, and again is a no-op", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, database.EnsureSchema(ctx, connString, "created"))
+		require.NoError(t, database.EnsureSchema(ctx, connString, "created"))
+		assert.Equal(t, 1, countSchemas("created"))
+	})
+
+	t.Run("leaves an existing schema as it is", func(t *testing.T) {
+		t.Parallel()
+		_, err := base.Exec(ctx, `CREATE SCHEMA precreated`)
+		require.NoError(t, err)
+		require.NoError(t, database.EnsureSchema(ctx, connString, "precreated"))
+
+		conn := connectInSchema(ctx, t, base, "precreated")
+		require.NoError(t, database.MigrateUp(ctx, conn))
+		assert.Equal(t, 1, queryInt(ctx, t, base,
+			`SELECT count(*) FROM pg_tables WHERE schemaname = 'precreated' AND tablename = 'schema_migrations'`))
+	})
+
+	t.Run("rejects an invalid schema name", func(t *testing.T) {
+		t.Parallel()
+		require.Error(t, database.EnsureSchema(ctx, connString, "bad-name"))
+	})
+}
+
+// The migrate functions take the connection's search_path as it is, so a
+// caller's own path (here PostgreSQL's default, spelled out) keeps working.
+func TestMigrateUpKeepsCallerSearchPath(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
 	base, cleanup := dbtest.SetupTestDBContainer(t, ctx)
 	t.Cleanup(cleanup)
 
-	_, err := base.Exec(ctx, `CREATE SCHEMA registry`)
+	cfg := base.Config().Copy()
+	cfg.RuntimeParams["search_path"] = `"$user", public`
+	conn, err := pgx.ConnectConfig(ctx, cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close(context.WithoutCancel(ctx)) })
 
-	conn := connectInSchema(ctx, t, base, "registry")
 	require.NoError(t, database.MigrateUp(ctx, conn))
 	assert.Equal(t, 1, queryInt(ctx, t, base,
-		`SELECT count(*) FROM pg_tables WHERE schemaname = 'registry' AND tablename = 'schema_migrations'`))
+		`SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'schema_migrations'`))
+}
+
+func TestAfterConnectWithoutSchemaKeepsSearchPath(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	base, cleanup := dbtest.SetupTestDBContainer(t, ctx)
+	t.Cleanup(cleanup)
+	require.NoError(t, database.MigrateUp(ctx, base))
+
+	conn, err := pgx.Connect(ctx, base.Config().ConnString())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close(context.WithoutCancel(ctx)) })
+	require.NoError(t, database.AfterConnect("")(ctx, conn))
+
+	var searchPath string
+	require.NoError(t, conn.QueryRow(ctx, `SHOW search_path`).Scan(&searchPath))
+	assert.Equal(t, `"$user", public`, searchPath)
 }
 
 func TestMigrateUpDefaultSchemaIsPublic(t *testing.T) {
@@ -196,13 +261,10 @@ func TestTwoSchemasShareOneDatabase(t *testing.T) {
 	// The codec lookup resolves the type of the connection's own schema, not
 	// the first one with that name.
 	for _, schema := range []string{"registry_a", "registry_b"} {
-		setSearchPath, err := database.SetSearchPath(schema)
-		require.NoError(t, err)
 		conn, err := pgx.Connect(ctx, base.Config().ConnString())
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = conn.Close(context.WithoutCancel(ctx)) })
-		require.NoError(t, setSearchPath(ctx, conn))
-		require.NoError(t, database.RegisterEnumArrayCodecs(ctx, conn))
+		require.NoError(t, database.AfterConnect(schema)(ctx, conn))
 
 		var want uint32
 		require.NoError(t, conn.QueryRow(ctx, `SELECT $1::regtype::oid`, schema+".sync_status").Scan(&want))
@@ -224,6 +286,7 @@ func TestMigrateDownAndUpInSchema(t *testing.T) {
 
 	connString, err := database.WithSchema(base.Config().ConnString(), "registry")
 	require.NoError(t, err)
+	require.NoError(t, database.EnsureSchema(ctx, connString, "registry"))
 	m, err := database.GetMigrate(connString)
 	require.NoError(t, err)
 	t.Cleanup(func() { _, _ = m.Close() })

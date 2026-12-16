@@ -25,6 +25,7 @@ func TestDefinitionsWriteInConfiguredSchema(t *testing.T) {
 
 	connString, err := database.WithSchema(base.Config().ConnString(), "registry")
 	require.NoError(t, err)
+	require.NoError(t, database.EnsureSchema(ctx, connString, "registry"))
 
 	migrator, err := pgxpoolConn(t, connString)
 	require.NoError(t, err)
