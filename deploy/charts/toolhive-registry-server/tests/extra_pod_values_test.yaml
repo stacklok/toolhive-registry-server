@@ -1,0 +1,151 @@
+suite: extraEnv, extraEnvFrom, extraVolumes and extraVolumeMounts are template strings
+templates:
+  - templates/deployment.yaml
+release:
+  name: rel
+set:
+  config.database.host: db.example.com
+tests:
+  - it: "TestExtraPodValues_DerivedFromGlobal: names, paths and values come from .Values.global"
+    set:
+      global.postgres.existingSecret: pg-credentials
+      global.postgres.caConfigMap: pg-ca
+      extraEnv:
+        - name: THV_REGISTRY_DATABASE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: '{{ .Values.global.postgres.existingSecret }}'
+              key: password
+        - name: PGSSLROOTCERT
+          value: '/etc/{{ .Values.global.postgres.caConfigMap }}/ca.crt'
+      extraEnvFrom:
+        - secretRef:
+            name: '{{ .Values.global.postgres.existingSecret }}-extra'
+      extraVolumes:
+        - name: pg-ca
+          configMap:
+            name: '{{ .Values.global.postgres.caConfigMap }}'
+      extraVolumeMounts:
+        - name: pg-ca
+          mountPath: '/etc/{{ .Values.global.postgres.caConfigMap }}'
+          readOnly: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: THV_REGISTRY_DATABASE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: pg-credentials
+                key: password
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PGSSLROOTCERT
+            value: /etc/pg-ca/ca.crt
+      - equal:
+          path: spec.template.spec.containers[0].envFrom
+          value:
+            - secretRef:
+                name: pg-credentials-extra
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: pg-ca
+            configMap:
+              name: pg-ca
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: pg-ca
+            mountPath: /etc/pg-ca
+            readOnly: true
+
+  - it: "TestExtraPodValues_LiteralsUnchanged: values without a template render as written"
+    set:
+      extraEnv:
+        - name: PLAIN
+          value: "x"
+        - name: FROM_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: db-credentials
+              key: password
+      extraEnvFrom:
+        - configMapRef:
+            name: my-config
+      extraVolumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: registry-data-pvc
+      extraVolumeMounts:
+        - name: data
+          mountPath: /data
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PLAIN
+            value: x
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: FROM_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: db-credentials
+                key: password
+      - equal:
+          path: spec.template.spec.containers[0].envFrom
+          value:
+            - configMapRef:
+                name: my-config
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: data
+            persistentVolumeClaim:
+              claimName: registry-data-pvc
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: data
+            mountPath: /data
+
+  - it: "TestExtraPodValues_EscapedBraces: an escaped {{ renders as a literal {{"
+    set:
+      extraEnv:
+        - name: GREETING
+          value: '{{ "{{" }} literal'
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GREETING
+            value: "{{ literal"
+
+  - it: "TestExtraPodValues_Unset: no extra values renders only the chart's own env, mounts and volumes"
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].envFrom
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts
+          value:
+            - name: config
+              mountPath: /etc/registry-server
+              readOnly: true
+      - equal:
+          path: spec.template.spec.volumes
+          value:
+            - name: config
+              configMap:
+                name: rel-toolhive-registry-server-config
+
+  - it: "TestExtraPodValues_TemplateError: a template that fails fails the render"
+    set:
+      extraEnv:
+        - name: BROKEN
+          value: '{{ fail "boom" }}'
+    asserts:
+      - failedTemplate:
+          errorPattern: boom

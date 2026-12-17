@@ -127,6 +127,29 @@ sets, so copy the parent's template into yours when you need both. A template
 error, or a result that is not a YAML map, fails the render with a message
 naming `configOverrides`.
 
+### Templated pod values
+
+`extraEnv`, `extraEnvFrom`, `extraVolumes` and `extraVolumeMounts` are rendered
+with `tpl` in this chart's context, so a parent chart can derive a Secret or
+ConfigMap name, a mount path or a value from its own values, including
+`global`. A parent chart that takes the database password's Secret name from a
+global value looks like this; quote the template so the values file stays valid YAML:
+
+```yaml
+toolhive-registry-server:
+  extraEnv:
+    - name: THV_REGISTRY_DATABASE_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: "{{ .Values.global.postgres.existingSecret }}"
+          key: password
+```
+
+Values without a `{{` render unchanged. To write a literal `{{`, use
+`{{ "{{" }}` inside the value. The list is rendered as YAML text before `tpl`
+runs, so a derived value that contains a quote character can break the quoting
+around it; keep derived values to names and paths.
+
 The pods' `toolhive.stacklok.dev/config-hash` annotation hashes the rendered
 `config.yaml`, so a change that arrives through `configOverrides` or
 `global.postgres` rolls the pods.
@@ -138,10 +161,10 @@ The pods' `toolhive.stacklok.dev/config-hash` annotation hashes the rendered
 | affinity | object | `{}` | Node and pod affinity rules for scheduling Registry Server pods. |
 | config | object | `{"auth":{"mode":"anonymous"},"database":{"database":"toolhive_registry","host":"","port":5432,"sslMode":"require","user":"thv_user"},"registries":[{"name":"default","sources":["toolhive"]}],"sources":[{"git":{"branch":"main","path":"pkg/catalog/toolhive/data/registry-upstream.json","repository":"https://github.com/stacklok/toolhive-catalog.git"},"name":"toolhive","syncPolicy":{"interval":"30m"}}]}` | Registry Server application configuration rendered as `config.yaml` in a Kubernetes ConfigMap. Accepts any valid Registry Server configuration field. See [Configuration](https://github.com/stacklok/toolhive-registry-server/blob/main/docs/configuration.md). Supply database passwords through Secret-backed environment variables in `extraEnv`, a PostgreSQL password file, or dynamic authentication. Audit logging is on unless `config.audit.enabled` is `false`: an absent or null `audit` block, or one without `enabled`, renders `enabled: true`. With `auth.mode: anonymous`, the default, the server writes no request events, only refusals. See [Audit logging](#audit-logging). |
 | configOverrides | string | `""` | Template string rendered with `tpl` in this chart's context, parsed as YAML and deep-merged over `config` to produce `config.yaml`: maps merge key by key, and a list replaces the list. Lets a parent chart derive configuration from values such as `.Values.global`. It is a single value, so setting it replaces any template a parent chart sets. A template error, or a result that is not a YAML map, fails the render. See [Config overrides](#config-overrides). |
-| extraEnv | list | `[]` | Additional environment variables for the Registry Server container. Use `valueFrom.secretKeyRef` to supply passwords from Kubernetes Secrets. |
-| extraEnvFrom | list | `[]` | ConfigMap or Secret references whose keys become environment variables in the Registry Server container. |
-| extraVolumeMounts | list | `[]` | Additional volume mounts for the Registry Server container, referencing volumes declared in `extraVolumes`. |
-| extraVolumes | list | `[]` | Additional Kubernetes volumes available to the Registry Server pod. Mount them with `extraVolumeMounts` or an init container's `volumeMounts`. |
+| extraEnv | list | `[]` | Additional environment variables for the Registry Server container. Use `valueFrom.secretKeyRef` to supply passwords from Kubernetes Secrets. The list is rendered with `tpl` in this chart's context, so a parent chart can derive a Secret name or a value from `.Values.global`; write a literal `{{` as `{{ "{{" }}`. |
+| extraEnvFrom | list | `[]` | ConfigMap or Secret references whose keys become environment variables in the Registry Server container. Rendered with `tpl`, like `extraEnv`. |
+| extraVolumeMounts | list | `[]` | Additional volume mounts for the Registry Server container, referencing volumes declared in `extraVolumes`. Rendered with `tpl`, like `extraEnv`. |
+| extraVolumes | list | `[]` | Additional Kubernetes volumes available to the Registry Server pod. Mount them with `extraVolumeMounts` or an init container's `volumeMounts`. Rendered with `tpl`, like `extraEnv`. |
 | fullnameOverride | string | `""` | Override the generated name of the Deployment, Service, and related resources. |
 | image.pullPolicy | string | `"IfNotPresent"` | Image pull policy for the Registry Server container. |
 | image.registryServerUrl | string | `"ghcr.io/stacklok/thv-registry-api:v1.8.0"` | Registry Server container image reference, including the tag or digest. |
@@ -169,3 +192,4 @@ The pods' `toolhive.stacklok.dev/config-hash` annotation hashes the rendered
 | serviceAccount.create | bool | `true` | Create the ServiceAccount named by `serviceAccount.name`. Set to false to use an existing ServiceAccount. |
 | serviceAccount.name | string | `"toolhive-registry-server"` | ServiceAccount name used by the pods and RBAC bindings. When `serviceAccount.create` is false, this account must already exist in the release namespace. |
 | tolerations | list | `[]` | Tolerations that allow Registry Server pods to be scheduled on tainted nodes. |
+

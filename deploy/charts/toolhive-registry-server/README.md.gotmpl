@@ -127,6 +127,29 @@ sets, so copy the parent's template into yours when you need both. A template
 error, or a result that is not a YAML map, fails the render with a message
 naming `configOverrides`.
 
+### Templated pod values
+
+`extraEnv`, `extraEnvFrom`, `extraVolumes` and `extraVolumeMounts` are rendered
+with `tpl` in this chart's context, so a parent chart can derive a Secret or
+ConfigMap name, a mount path or a value from its own values, including
+`global`. A parent chart that takes the database password's Secret name from a
+global value looks like this; quote the template so the values file stays valid YAML:
+
+```yaml
+toolhive-registry-server:
+  extraEnv:
+    - name: THV_REGISTRY_DATABASE_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: "{{ `{{ .Values.global.postgres.existingSecret }}` }}"
+          key: password
+```
+
+Values without a `{{ `{{` }}` render unchanged. To write a literal `{{ `{{` }}`, use
+`{{ `{{ "{{" }}` }}` inside the value. The list is rendered as YAML text before `tpl`
+runs, so a derived value that contains a quote character can break the quoting
+around it; keep derived values to names and paths.
+
 The pods' `toolhive.stacklok.dev/config-hash` annotation hashes the rendered
 `config.yaml`, so a change that arrives through `configOverrides` or
 `global.postgres` rolls the pods.

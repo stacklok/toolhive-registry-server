@@ -313,7 +313,10 @@ configOverrides: ""
 # ==============================================================================
 
 # -- Additional environment variables for the Registry Server container. Use
-# `valueFrom.secretKeyRef` to supply passwords from Kubernetes Secrets.
+# `valueFrom.secretKeyRef` to supply passwords from Kubernetes Secrets. The list
+# is rendered with `tpl` in this chart's context, so a parent chart can derive a
+# Secret name or a value from `.Values.global`; write a literal `{{` as
+# `{{ "{{" }}`.
 extraEnv: []
   # Example: Database password from a Kubernetes Secret
   # - name: THV_REGISTRY_DATABASE_PASSWORD
@@ -334,7 +337,7 @@ extraEnv: []
   #   value: "true"
 
 # -- ConfigMap or Secret references whose keys become environment variables in
-# the Registry Server container.
+# the Registry Server container. Rendered with `tpl`, like `extraEnv`.
 extraEnvFrom: []
   # - configMapRef:
   #     name: my-config
@@ -346,7 +349,8 @@ extraEnvFrom: []
 # ==============================================================================
 
 # -- Additional Kubernetes volumes available to the Registry Server pod. Mount
-# them with `extraVolumeMounts` or an init container's `volumeMounts`.
+# them with `extraVolumeMounts` or an init container's `volumeMounts`. Rendered
+# with `tpl`, like `extraEnv`.
 extraVolumes: []
   # - name: pgpass
   #   secret:
@@ -360,7 +364,7 @@ extraVolumes: []
   #     claimName: registry-data-pvc
 
 # -- Additional volume mounts for the Registry Server container, referencing
-# volumes declared in `extraVolumes`.
+# volumes declared in `extraVolumes`. Rendered with `tpl`, like `extraEnv`.
 extraVolumeMounts: []
   # - name: pgpass
   #   mountPath: /secrets/pgpass
