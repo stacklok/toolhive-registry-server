@@ -127,6 +127,10 @@ sets, so copy the parent's template into yours when you need both. A template
 error, or a result that is not a YAML map, fails the render with a message
 naming `configOverrides`.
 
+The pods' `toolhive.stacklok.dev/config-hash` annotation hashes the rendered
+`config.yaml`, so a change that arrives through `configOverrides` or
+`global.postgres` rolls the pods.
+
 ### Templated pod values
 
 `extraEnv`, `extraEnvFrom`, `extraVolumes` and `extraVolumeMounts` are rendered
@@ -146,13 +150,11 @@ toolhive-registry-server:
 ```
 
 Values without a `{{` render unchanged. To write a literal `{{`, use
-`{{ "{{" }}` inside the value. The list is rendered as YAML text before `tpl`
+`{{ "{{" }}` inside the value. Inside a double-quoted YAML value that
+escape is a syntax error, so wrap the value in single quotes
+(`value: '{{ "{{" }} literal'`). The list is rendered as YAML text before `tpl`
 runs, so a derived value that contains a quote character can break the quoting
 around it; keep derived values to names and paths.
-
-The pods' `toolhive.stacklok.dev/config-hash` annotation hashes the rendered
-`config.yaml`, so a change that arrives through `configOverrides` or
-`global.postgres` rolls the pods.
 
 ## Values
 

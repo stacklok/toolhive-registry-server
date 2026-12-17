@@ -126,6 +126,11 @@ tests:
 
   - it: "TestExtraPodValues_Unset: no extra values renders only the chart's own env, mounts and volumes"
     asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env
+          value:
+            - name: THV_REGISTRY_LEADER_ELECTION_ID
+              value: rel-toolhive-registry-server-leader-election
       - notExists:
           path: spec.template.spec.containers[0].envFrom
       - equal:
