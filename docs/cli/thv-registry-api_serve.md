@@ -23,7 +23,8 @@ The server requires a configuration file (--config) that specifies:
 - Authentication configuration
 - All other operational settings
 
-Database configuration is required. Migrations run automatically on startup.
+Database configuration is required. Migrations run automatically on startup unless
+database.skipMigrations is set. Then run "migrate up" separately; serve waits for it to finish.
 
 See examples/ directory for sample configurations.
 
