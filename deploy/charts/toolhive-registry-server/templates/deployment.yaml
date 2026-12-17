@@ -76,25 +76,25 @@ spec:
               value: "{{ .Values.rbac.allowedNamespaces | join "," }}"
             {{- end }}
             {{- with .Values.extraEnv }}
-            {{- toYaml . | nindent 12 }}
+            {{- tpl (toYaml .) $ | nindent 12 }}
             {{- end }}
           {{- with .Values.extraEnvFrom }}
           envFrom:
-            {{- toYaml . | nindent 12 }}
+            {{- tpl (toYaml .) $ | nindent 12 }}
           {{- end }}
           volumeMounts:
             - name: config
               mountPath: /etc/registry-server
               readOnly: true
             {{- with .Values.extraVolumeMounts }}
-            {{- toYaml . | nindent 12 }}
+            {{- tpl (toYaml .) $ | nindent 12 }}
             {{- end }}
       volumes:
         - name: config
           configMap:
             name: {{ include "toolhive-registry-server.configMapName" . }}
         {{- with .Values.extraVolumes }}
-        {{- toYaml . | nindent 8 }}
+        {{- tpl (toYaml .) $ | nindent 8 }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
