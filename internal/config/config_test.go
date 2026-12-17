@@ -3282,6 +3282,44 @@ func TestDatabaseSchemaValidation(t *testing.T) {
 	}
 }
 
+func TestDatabaseSkipMigrations(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	yamlContent := `sources:
+  - name: test-registry
+    type: file
+    file:
+      path: /data/registry.json
+    syncPolicy:
+      interval: "30m"
+registries:
+  - name: default
+    sources: ["test-registry"]
+auth:
+  mode: anonymous
+database:
+  host: localhost
+  port: 5432
+  user: testuser
+  database: testdb
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(yamlContent), 0600))
+
+	cfg, err := LoadConfig(WithConfigPath(configPath))
+	require.NoError(t, err)
+	assert.False(t, cfg.Database.SkipMigrations, "migrations run on startup unless asked otherwise")
+
+	t.Setenv("THV_REGISTRY_DATABASE_SKIPMIGRATIONS", "true")
+	cfg, err = LoadConfig(WithConfigPath(configPath))
+	require.NoError(t, err)
+	assert.True(t, cfg.Database.SkipMigrations, "the environment variable skips them")
+
+	require.NoError(t, os.WriteFile(configPath, []byte(yamlContent+"  skipMigrations: true\n"), 0600))
+	t.Setenv("THV_REGISTRY_DATABASE_SKIPMIGRATIONS", "")
+	cfg, err = LoadConfig(WithConfigPath(configPath))
+	require.NoError(t, err)
+	assert.True(t, cfg.Database.SkipMigrations, "the file key skips them")
+}
+
 func TestViperEnvOverrideDatabaseSchema(t *testing.T) {
 	// The YAML does not mention database.schema: the environment variable must
 	// still take effect, and an unset variable leaves the schema empty.

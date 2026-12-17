@@ -642,6 +642,13 @@ type DatabaseConfig struct {
 	// the registry can share a database with other applications.
 	Schema string `yaml:"schema,omitempty"`
 
+	// SkipMigrations makes `serve` start without applying database migrations,
+	// for deployments that run `migrate up` separately, such as a Job that holds
+	// the migration credential so the serving process never needs it. The
+	// schema must already exist and be migrated when the server starts. The
+	// `migrate` commands ignore this setting.
+	SkipMigrations bool `yaml:"skipMigrations,omitempty"`
+
 	// SSLMode is the SSL mode for the connection (disable, require, verify-ca, verify-full)
 	SSLMode string `yaml:"sslMode,omitempty"`
 
@@ -848,6 +855,7 @@ func LoadConfig(opts ...Option) (*Config, error) {
 	v.SetDefault("database.password", "")
 	v.SetDefault("database.migrationPassword", "")
 	v.SetDefault("database.schema", "")
+	v.SetDefault("database.skipMigrations", false)
 
 	// Read config file
 	if err := v.ReadInConfig(); err != nil {

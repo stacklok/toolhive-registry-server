@@ -23,6 +23,7 @@ The ToolHive Registry API server requires PostgreSQL for storing registry state 
 | `migrationPassword` | string | No | - | Database password for the migration user. Defaults to `password` when `migrationUser` equals `user`. Mutually exclusive with `dynamicAuth`. |
 | `database` | string | Yes | - | Database name |
 | `schema` | string | No | the database's default (`public`) | Schema that holds the registry's tables, types and migration version table. Created by the migration when missing. See [Using a dedicated schema](#using-a-dedicated-schema) |
+| `skipMigrations` | bool | No | `false` | Start `serve` without applying migrations, for deployments that run `migrate up` separately. See [Running migrations separately](#running-migrations-separately) |
 | `sslMode` | string | No | `require` | SSL mode (`disable`, `require`, `verify-ca`, `verify-full`) |
 | `maxOpenConns` | int | No | `25` | Maximum number of open connections to the database |
 | `maxIdleConns` | int | No | `5` | Maximum number of idle connections in the pool |
@@ -193,6 +194,10 @@ The server includes built-in database migration support to manage the database s
 ### Automatic Migrations on Startup
 
 When you start the server with `serve`, database migrations run automatically on startup. This ensures your database schema is always up to date.
+
+### Running migrations separately
+
+Set `database.skipMigrations: true` (or `THV_REGISTRY_DATABASE_SKIPMIGRATIONS=true`) to make `serve` start without applying migrations. Run `thv-registry-api migrate up` beforehand, for example from a Kubernetes Job or an init step. The serving process then needs only the application user's credentials, and the migration user's password, with its elevated privileges, stays out of the long-running process. The schema must already exist and be migrated before the server starts: `serve` does not create it, and until the migrations have run the server refuses writes as unavailable, because every write checks the schema version. The `migrate` commands ignore the setting, so one config file serves both. The Helm chart does this with `migrationJob.enabled`.
 
 ### Manual Migration Commands
 

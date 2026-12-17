@@ -59,6 +59,13 @@ Create the name of the configmap for the registry server config
 {{- end }}
 
 {{/*
+Name of the migration Job and of its hook copy of the config.
+*/}}
+{{- define "toolhive-registry-server.migrationJobName" -}}
+{{- printf "%s-migrate" (include "toolhive-registry-server.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/*
 Config file hash annotation for rolling updates. Hashes the rendered
 config.yaml, so a value the chart derives from outside `config` counts too.
 */}}

@@ -33,7 +33,8 @@ The server requires a configuration file (--config) that specifies:
 - Authentication configuration
 - All other operational settings
 
-Database configuration is required. Migrations run automatically on startup.
+Database configuration is required. Migrations run automatically on startup unless
+database.skipMigrations is set, in which case run "migrate up" beforehand.
 
 See examples/ directory for sample configurations.`,
 	SilenceUsage: true,
@@ -153,10 +154,14 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("database configuration is required")
 	}
 
-	// Run database migrations
-	slog.Info("Running database migrations")
-	if err := runMigrations(ctx, cfg); err != nil {
-		return fmt.Errorf("failed to run database migrations: %w", err)
+	// Run database migrations, unless a separate `migrate up` owns them
+	if cfg.Database.SkipMigrations {
+		slog.Info("Skipping database migrations on startup (database.skipMigrations is set)")
+	} else {
+		slog.Info("Running database migrations")
+		if err := runMigrations(ctx, cfg); err != nil {
+			return fmt.Errorf("failed to run database migrations: %w", err)
+		}
 	}
 
 	// Build application using the builder pattern

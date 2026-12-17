@@ -173,6 +173,13 @@ around it; keep derived values to names and paths.
 | imagePullSecrets | list | `[]` | References to Secrets in the release namespace used to pull private container images. |
 | initContainers | list | `[]` | Init container specifications run before the Registry Server container. Each init container defines its own volume mounts and can mount volumes declared in `extraVolumes`, for example to prepare a PostgreSQL password file. |
 | livenessProbe | object | `{"httpGet":{"path":"/health","port":"internal-http"},"initialDelaySeconds":30,"periodSeconds":10}` | Kubernetes liveness probe for the Registry Server container. |
+| migrationJob.backoffLimit | int | `3` | Number of times Kubernetes retries a failed migration Job before the install or upgrade fails. |
+| migrationJob.enabled | bool | `false` | Run database migrations in a Job before each install and upgrade, and start the Registry Server with `config.database.skipMigrations: true` so it applies none. The Job runs `migrate up` with the same `config`, so the migration credentials belong in the `migrationJob` environment and volumes below, and the serving pod needs only the application user's. The Job is a Helm hook that runs before the release's other resources exist: Secrets and ConfigMaps it references must already be in the namespace. The Job creates the schema when `config.database.schema` is set and it is missing. |
+| migrationJob.extraEnv | list | `[]` | Environment variables for the migration container only, for example `THV_REGISTRY_DATABASE_MIGRATIONPASSWORD` from a Secret. Rendered with `tpl`, like `extraEnv`. |
+| migrationJob.extraEnvFrom | list | `[]` | ConfigMap or Secret references whose keys become environment variables in the migration container. Rendered with `tpl`, like `extraEnv`. |
+| migrationJob.extraVolumeMounts | list | `[]` | Volume mounts for the migration container, referencing `migrationJob.extraVolumes`. Rendered with `tpl`, like `extraEnv`. |
+| migrationJob.extraVolumes | list | `[]` | Additional volumes for the migration pod, for example a PostgreSQL password file. Rendered with `tpl`, like `extraEnv`. |
+| migrationJob.resources | object | `{}` | CPU and memory requests and limits for the migration container. |
 | nameOverride | string | `""` | Override the chart name used in resource labels and generated names. |
 | nodeSelector | object | `{}` | Node labels that Registry Server pods require for scheduling. |
 | podAnnotations | object | `{}` | Additional annotations on Registry Server pods. |

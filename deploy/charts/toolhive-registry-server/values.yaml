@@ -309,6 +309,38 @@ config:
 configOverrides: ""
 
 # ==============================================================================
+# Database Migrations
+# ==============================================================================
+migrationJob:
+  # -- Run database migrations in a Job before each install and upgrade, and
+  # start the Registry Server with `config.database.skipMigrations: true` so it
+  # applies none. The Job runs `migrate up` with the same `config`, so the
+  # migration credentials belong in the `migrationJob` environment and volumes
+  # below, and the serving pod needs only the application user's. The Job is a
+  # Helm hook that runs before the release's other resources exist: Secrets and
+  # ConfigMaps it references must already be in the namespace. The Job creates
+  # the schema when `config.database.schema` is set and it is missing.
+  enabled: false
+  # -- Number of times Kubernetes retries a failed migration Job before the
+  # install or upgrade fails.
+  backoffLimit: 3
+  # -- CPU and memory requests and limits for the migration container.
+  resources: {}
+  # -- Environment variables for the migration container only, for example
+  # `THV_REGISTRY_DATABASE_MIGRATIONPASSWORD` from a Secret. Rendered with
+  # `tpl`, like `extraEnv`.
+  extraEnv: []
+  # -- ConfigMap or Secret references whose keys become environment variables in
+  # the migration container. Rendered with `tpl`, like `extraEnv`.
+  extraEnvFrom: []
+  # -- Additional volumes for the migration pod, for example a PostgreSQL password
+  # file. Rendered with `tpl`, like `extraEnv`.
+  extraVolumes: []
+  # -- Volume mounts for the migration container, referencing `migrationJob.extraVolumes`.
+  # Rendered with `tpl`, like `extraEnv`.
+  extraVolumeMounts: []
+
+# ==============================================================================
 # Additional Environment Variables
 # ==============================================================================
 
