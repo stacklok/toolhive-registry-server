@@ -54,6 +54,23 @@ var defaultPublicPaths = []string{"/openapi.json", "/.well-known"}
 // RegistryAppOptions is a function that configures the registry app builder
 type RegistryAppOptions func(*registryAppConfig) error
 
+// Authenticator holds a custom inner authentication middleware and an optional
+// close hook invoked when the application stops or fails to start.
+type Authenticator struct {
+	Middleware func(http.Handler) http.Handler
+	Close      func() error
+}
+
+// AuthenticatorFactory constructs a custom inner authentication middleware from
+// the server's OAuth configuration.
+//
+// The factory is called only when auth.mode is oauth. ctx is canceled when
+// RegistryApp.Stop runs (after HTTP servers drain) or if NewRegistryApp fails
+// after calling the factory. Returning (nil, nil) or an Authenticator with a
+// nil Middleware declines the configuration and falls back to the default
+// upstream authenticator.
+type AuthenticatorFactory func(ctx context.Context, cfg *config.AuthConfig) (*Authenticator, error)
+
 // registryAppBuilder builds a RegistryApp using the builder pattern
 // It supports dependency injection for testing while providing sensible defaults for production
 type registryAppConfig struct {
@@ -85,6 +102,7 @@ type registryAppConfig struct {
 	// Auth components
 	authMiddleware  func(http.Handler) http.Handler
 	authInfoHandler http.Handler
+	authFactory     AuthenticatorFactory
 
 	// auditLogger is the logger audit events are written to. When it is not
 	// injected, NewRegistryApp builds one from the audit config and closes it.
@@ -150,13 +168,27 @@ func NewRegistryApp(
 
 	// Auth and audit are built before anything touches the database, so a start
 	// that fails on their configuration leaves the database unchanged.
-	if cfg.authMiddleware == nil {
-		var authErr error
-		cfg.authMiddleware, cfg.authInfoHandler, authErr = auth.NewAuthMiddleware(ctx, cfg.config.Auth, auth.DefaultValidatorFactory)
-		if authErr != nil {
-			return nil, fmt.Errorf("failed to build auth middleware: %w", authErr)
-		}
+	closeAuth, err := buildAuth(ctx, cfg)
+	if err != nil {
+		return nil, err
 	}
+
+	var closeAudit func()
+	// Ensure cleanup happens on error
+	var cleanupNeeded = true
+	defer func() {
+		if !cleanupNeeded {
+			return
+		}
+		if closeAudit != nil {
+			closeAudit()
+		}
+		closeAuth()
+		if cfg.storageFactory != nil {
+			cfg.storageFactory.Cleanup()
+		}
+	}()
+
 	auditLogger, ownedAuditLogger, err := buildAuditLogger(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create audit logger: %w", err)
@@ -165,7 +197,7 @@ func NewRegistryApp(
 
 	// closeAudit writes the pending refusal summaries, then closes the audit
 	// logger this app built.
-	closeAudit := func() {
+	closeAudit = func() {
 		if auditRecorder != nil {
 			_ = auditRecorder.Close()
 		}
@@ -173,18 +205,6 @@ func NewRegistryApp(
 			_ = ownedAuditLogger.Close()
 		}
 	}
-
-	// Ensure cleanup happens on error
-	var cleanupNeeded = true
-	defer func() {
-		if !cleanupNeeded {
-			return
-		}
-		closeAudit()
-		if cfg.storageFactory != nil {
-			cfg.storageFactory.Cleanup()
-		}
-	}()
 
 	// Create storage factory for all storage-dependent components
 	if err := ensureStorageFactory(ctx, cfg); err != nil {
@@ -234,6 +254,7 @@ func NewRegistryApp(
 		internalHTTPServer: internalHTTPServer,
 		ctx:                appCtx,
 		cancelFunc:         cancelFunc,
+		closeAuth:          closeAuth,
 		closeAudit:         sync.OnceFunc(closeAudit),
 	}, nil
 }
@@ -376,6 +397,17 @@ func WithTracerProvider(tp trace.TracerProvider) RegistryAppOptions {
 func WithMetricsHandler(h http.Handler) RegistryAppOptions {
 	return func(cfg *registryAppConfig) error {
 		cfg.metricsHandler = h
+		return nil
+	}
+}
+
+// WithAuthenticatorFactory sets a custom factory for the inner authentication
+// middleware. Public paths, Cedar anonymous admission,
+// /.well-known/oauth-protected-resource, and audit middlewares remain managed
+// by the registry app.
+func WithAuthenticatorFactory(f AuthenticatorFactory) RegistryAppOptions {
+	return func(cfg *registryAppConfig) error {
+		cfg.authFactory = f
 		return nil
 	}
 }
@@ -811,6 +843,133 @@ func addObservabilityMiddlewares(b *registryAppConfig) error {
 		slog.Info("HTTP response compression enabled")
 	}
 
+	return nil
+}
+
+// buildAuth resolves the inner authentication middleware and the RFC 9728
+// protected-resource metadata handler, returning an idempotent shutdown
+// function that cancels any custom authenticator context and invokes its close
+// hook.
+func buildAuth(ctx context.Context, cfg *registryAppConfig) (func(), error) {
+	// If a middleware was already injected (e.g., unit tests), keep it and
+	// still populate /.well-known/oauth-protected-resource when OAuth providers
+	// are configured.
+	if cfg.authMiddleware != nil {
+		if err := ensureAuthInfoHandler(cfg); err != nil {
+			return nil, err
+		}
+		return func() {}, nil
+	}
+
+	if cfg.authFactory != nil && cfg.config.Auth != nil && cfg.config.Auth.Mode == config.AuthModeOAuth {
+		used, closeAuth, err := buildCustomAuth(ctx, cfg)
+		if err != nil {
+			return nil, err
+		}
+		if used {
+			return closeAuth, nil
+		}
+	}
+
+	mw, infoHandler, err := auth.NewAuthMiddleware(ctx, cfg.config.Auth, auth.DefaultValidatorFactory)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build auth middleware: %w", err)
+	}
+	cfg.authMiddleware = mw
+	if cfg.authInfoHandler == nil {
+		cfg.authInfoHandler = infoHandler
+	}
+	return func() {}, nil
+}
+
+// buildCustomAuth attempts to construct the inner authenticator via
+// cfg.authFactory in OAuth mode. It returns used=false when the factory
+// declines (returning nil or a nil Middleware) so buildAuth falls back to the
+// default upstream authenticator; in that case the factory's context is
+// canceled immediately and any returned Close hook is invoked.
+func buildCustomAuth(ctx context.Context, cfg *registryAppConfig) (bool, func(), error) {
+	if cfg.config.Auth.OAuth == nil {
+		return false, nil, fmt.Errorf("failed to build auth middleware: oauth configuration is required for oauth mode")
+	}
+	if len(cfg.config.Auth.OAuth.Providers) == 0 {
+		return false, nil, fmt.Errorf("failed to build auth middleware: at least one provider must be configured")
+	}
+
+	authCtx, cancelAuth := context.WithCancel(ctx) //nolint:gosec // G118: canceled on every return path or via closeAuth
+	custom, err := cfg.authFactory(authCtx, cfg.config.Auth)
+	if err != nil {
+		cancelAuth()
+		return false, nil, fmt.Errorf("failed to build auth middleware: %w", err)
+	}
+	if custom == nil || custom.Middleware == nil {
+		cancelAuth()
+		if custom != nil && custom.Close != nil {
+			if closeErr := custom.Close(); closeErr != nil {
+				slog.Error("Failed to close declined authenticator", "error", closeErr)
+			}
+		}
+		slog.Info("Custom authenticator declined configuration; falling back to default authenticator")
+		return false, nil, nil
+	}
+
+	closeAuth := sync.OnceFunc(func() {
+		cancelAuth()
+		if custom.Close != nil {
+			if closeErr := custom.Close(); closeErr != nil {
+				slog.Error("Failed to close authenticator", "error", closeErr)
+			}
+		}
+	})
+
+	cfg.authMiddleware = requireVerifiedClaims(custom.Middleware, cfg.config.Auth.OAuth)
+	if err := ensureAuthInfoHandler(cfg); err != nil {
+		closeAuth()
+		return false, nil, err
+	}
+	slog.Info("Auth mode configured", "mode", "OAuth", "authenticator", "custom")
+	return true, closeAuth, nil
+}
+
+// requireVerifiedClaims wraps a custom inner authenticator so that forwarding
+// a request without attaching verified claims fails closed instead of looking
+// like an anonymous caller to downstream claims-mode role and claim gates.
+func requireVerifiedClaims(
+	mw func(http.Handler) http.Handler,
+	oauthCfg *config.OAuthConfig,
+) func(http.Handler) http.Handler {
+	var realm, resourceURL string
+	if oauthCfg != nil {
+		realm = oauthCfg.Realm
+		resourceURL = oauthCfg.ResourceURL
+	}
+	return func(next http.Handler) http.Handler {
+		guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !auth.IsAnonymous(r.Context()) && auth.ClaimsFromContext(r.Context()) == nil {
+				slog.Error("Custom authenticator forwarded request without verified claims",
+					"remote_addr", r.RemoteAddr,
+					"path", r.URL.Path)
+				auditmw.MarkAuthenticationRefusal(r.Context(), auditmw.ReasonInvalidToken, audit.Target{})
+				auth.WriteError(w, realm, resourceURL, http.StatusUnauthorized, auth.ErrorCodeInvalidToken, "authentication failed")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+		return mw(guarded)
+	}
+}
+
+// ensureAuthInfoHandler populates cfg.authInfoHandler from the OAuth config
+// when no handler has been injected yet, keeping /.well-known/oauth-protected-resource
+// decoupled from how cfg.authMiddleware was created.
+func ensureAuthInfoHandler(cfg *registryAppConfig) error {
+	if cfg.authInfoHandler != nil {
+		return nil
+	}
+	handler, err := auth.NewAuthInfoHandler(cfg.config.Auth)
+	if err != nil {
+		return fmt.Errorf("failed to create protected resource handler: %w", err)
+	}
+	cfg.authInfoHandler = handler
 	return nil
 }
 
