@@ -64,7 +64,7 @@ export THV_REGISTRY_DATABASE_DATABASE=registry_prod
 export THV_REGISTRY_DATABASE_SCHEMA=registry
 export THV_REGISTRY_DATABASE_SSLMODE=verify-full
 export THV_REGISTRY_DATABASE_MIGRATIONUSER=registry_migrator
-# Start serve without applying migrations (run `migrate up` separately)
+# Start serve without applying migrations (run `migrate up` separately; serve waits for them)
 export THV_REGISTRY_DATABASE_SKIPMIGRATIONS=true
 
 # Database passwords (optional — alternative to pgpass file)

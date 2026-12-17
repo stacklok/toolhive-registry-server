@@ -644,9 +644,10 @@ type DatabaseConfig struct {
 
 	// SkipMigrations makes `serve` start without applying database migrations,
 	// for deployments that run `migrate up` separately, such as a Job that holds
-	// the migration credential so the serving process never needs it. The
-	// schema must already exist and be migrated when the server starts. The
-	// `migrate` commands ignore this setting.
+	// the migration credential so the serving process never needs it. Instead of
+	// migrating, `serve` waits for the schema to reach the newest migration and
+	// fails if it does not within a bounded time. The `migrate` commands ignore
+	// this setting.
 	SkipMigrations bool `yaml:"skipMigrations,omitempty"`
 
 	// SSLMode is the SSL mode for the connection (disable, require, verify-ca, verify-full)

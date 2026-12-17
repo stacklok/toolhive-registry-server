@@ -157,6 +157,9 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// Run database migrations, unless a separate `migrate up` owns them
 	if cfg.Database.SkipMigrations {
 		slog.Info("Skipping database migrations on startup (database.skipMigrations is set)")
+		if err := waitForDatabaseMigrations(ctx, cfg); err != nil {
+			return err
+		}
 	} else {
 		slog.Info("Running database migrations")
 		if err := runMigrations(ctx, cfg); err != nil {
