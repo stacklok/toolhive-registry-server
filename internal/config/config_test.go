@@ -3282,6 +3282,48 @@ func TestDatabaseSchemaValidation(t *testing.T) {
 	}
 }
 
+func TestLoadConfigDatabaseOnly(t *testing.T) {
+	t.Parallel()
+
+	// The file names a Git password file and an audit directory that do not
+	// exist where the migrate commands run, and has no registry.
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	yamlContent := `sources:
+  - name: private
+    git:
+      repository: https://example.com/repo.git
+      branch: main
+      path: registry.json
+      auth:
+        username: u
+        passwordFile: /nonexistent/serving-only/password
+    format: toolhive
+    syncPolicy:
+      interval: "30m"
+audit:
+  enabled: true
+  logFile: /nonexistent/serving-only/audit.log
+database:
+  host: localhost
+  port: 5432
+  user: testuser
+  database: testdb
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(yamlContent), 0600))
+
+	_, err := LoadConfig(WithConfigPath(configPath))
+	require.Error(t, err, "serving validation rejects the unreachable files")
+
+	cfg, err := LoadConfig(WithConfigPath(configPath), WithDatabaseOnly())
+	require.NoError(t, err)
+	assert.Equal(t, "testdb", cfg.Database.Database)
+
+	bad := filepath.Join(t.TempDir(), "bad.yaml")
+	require.NoError(t, os.WriteFile(bad, []byte("database:\n  host: localhost\n"), 0600))
+	_, err = LoadConfig(WithConfigPath(bad), WithDatabaseOnly())
+	require.ErrorContains(t, err, "database.port is required", "the database block is still validated")
+}
+
 func TestDatabaseSkipMigrations(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	yamlContent := `sources:

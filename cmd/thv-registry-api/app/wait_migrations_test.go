@@ -94,6 +94,23 @@ func TestWaitForMigrations(t *testing.T) {
 	}
 }
 
+func TestWaitForMigrationsKeepsLastStatusWhenTheDeadlineInterruptsARead(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	read := func(ctx context.Context) (uint, bool, bool, error) {
+		calls++
+		if calls == 1 {
+			return database.LatestSchemaVersion - 1, false, true, nil
+		}
+		<-ctx.Done()
+		return 0, false, false, ctx.Err()
+	}
+	err := waitForMigrations(context.Background(), read, time.Millisecond, 100*time.Millisecond)
+	require.ErrorContains(t, err, "timed out")
+	assert.ErrorContains(t, err, "need", "the last observed version is reported, not the interrupted read")
+	assert.NotContains(t, err.Error(), "cannot read")
+}
+
 func TestWaitForMigrationsStopsOnCancel(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())

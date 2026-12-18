@@ -52,6 +52,21 @@ app.kubernetes.io/component: registry-api
 {{- end }}
 
 {{/*
+Labels of the migration Job's pod. They carry no selector labels, so the pod
+matches no Service, Deployment or policy that selects the serving pods.
+*/}}
+{{- define "toolhive-registry-server.migrationJobLabels" -}}
+helm.sh/chart: {{ include "toolhive-registry-server.chart" . }}
+app.kubernetes.io/name: {{ include "toolhive-registry-server.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: migration
+{{- if .Chart.AppVersion }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+{{- end }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
+{{/*
 Create the name of the configmap for the registry server config
 */}}
 {{- define "toolhive-registry-server.configMapName" -}}

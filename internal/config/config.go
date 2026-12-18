@@ -59,7 +59,19 @@ type Option func(*loaderConfig) error
 
 // loaderConfig defines the configuration for loading a configuration
 type loaderConfig struct {
-	path string
+	path         string
+	databaseOnly bool
+}
+
+// WithDatabaseOnly validates only the database settings. The migrate commands
+// use it so they run from a config that omits, or cannot reach, what only the
+// serving process needs: source credentials, the audit log directory, the
+// authentication environment.
+func WithDatabaseOnly() Option {
+	return func(cfg *loaderConfig) error {
+		cfg.databaseOnly = true
+		return nil
+	}
 }
 
 // WithConfigPath loads configuration from a YAML file
@@ -886,6 +898,13 @@ func LoadConfig(opts ...Option) (*Config, error) {
 	// Set watchNamespace from environment variable (THV_REGISTRY_WATCH_NAMESPACE)
 	// This is not loaded from YAML - environment variable only
 	config.WatchNamespace = v.GetString("watch_namespace")
+
+	if loaderCfg.databaseOnly {
+		if err := config.validateStorageConfig(); err != nil {
+			return nil, fmt.Errorf("invalid configuration: %w", err)
+		}
+		return &config, nil
+	}
 
 	// An empty block (authorization: {}) unmarshals to nil, but its presence
 	// alone selects Cedar mode.

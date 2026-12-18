@@ -43,6 +43,8 @@ func waitForMigrations(
 	for {
 		version, dirty, found, err := read(ctx)
 		switch {
+		case err != nil && ctx.Err() != nil && status != "":
+			// The deadline cut the read short; keep the last state observed.
 		case err != nil:
 			status = fmt.Sprintf("cannot read the schema version: %v", err)
 		case found && version > database.LatestSchemaVersion:
@@ -121,6 +123,9 @@ func waitForDatabaseMigrations(ctx context.Context, cfg *config.Config) error {
 	if err != nil {
 		return fmt.Errorf("failed to build database configuration: %w", err)
 	}
+	// One idle-free connection is enough for a single query every few seconds.
+	corePgCfg.MaxOpenConns = 1
+	corePgCfg.MinConns = 0
 	pool, err := corepg.NewPool(ctx, corePgCfg)
 	if err != nil {
 		return fmt.Errorf("failed to connect while waiting for migrations: %w", err)

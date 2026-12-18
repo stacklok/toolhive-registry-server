@@ -30,7 +30,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "toolhive-registry-server.labels" . | nindent 8 }}
+        {{- include "toolhive-registry-server.migrationJobLabels" . | nindent 8 }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
