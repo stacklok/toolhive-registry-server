@@ -12,14 +12,16 @@ import (
 	"github.com/stacklok/toolhive-registry-server/internal/config"
 )
 
-var migrateUpCmd = &cobra.Command{
-	Use:   "up",
-	Short: "Apply pending database migrations",
-	Long: `Apply all pending database migrations to bring the schema up to date.
+func newMigrateUpCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "up",
+		Short: "Apply pending database migrations",
+		Long: `Apply all pending database migrations to bring the schema up to date.
 This command will read the database connection parameters from the config file
 and apply all migrations that haven't been run yet.`,
-	SilenceUsage: true,
-	RunE:         runMigrateUp,
+		SilenceUsage: true,
+		RunE:         runMigrateUp,
+	}
 }
 
 func runMigrateUp(cmd *cobra.Command, _ []string) error {

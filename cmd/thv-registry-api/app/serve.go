@@ -22,10 +22,15 @@ import (
 	"github.com/stacklok/toolhive-registry-server/internal/telemetry"
 )
 
-var serveCmd = &cobra.Command{
-	Use:   "serve",
-	Short: "Start the registry API server",
-	Long: `Start the registry API server to serve MCP registry data.
+const (
+	defaultGracefulTimeout = 30 * time.Second // Kubernetes-friendly shutdown time
+)
+
+func newServeCmd(opts *options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "serve",
+		Short: "Start the registry API server",
+		Long: `Start the registry API server to serve MCP registry data.
 
 The server requires a configuration file (--config) that specifies:
 - Registry name and data sources (Git, API, File, Managed, or Kubernetes)
@@ -36,44 +41,43 @@ The server requires a configuration file (--config) that specifies:
 Database configuration is required. Migrations run automatically on startup.
 
 See examples/ directory for sample configurations.`,
-	SilenceUsage: true,
-	RunE:         runServe,
-}
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runServe(cmd, opts)
+		},
+	}
 
-const (
-	defaultGracefulTimeout = 30 * time.Second // Kubernetes-friendly shutdown time
-)
+	cmd.Flags().String("address", ":8080", "Address to listen on")
+	cmd.Flags().String("internal-address", ":8081", "Address to listen on for internal endpoints (health, readiness, version)")
+	cmd.Flags().String("config", "", "Path to configuration file (YAML format, required)")
+	cmd.Flags().String("auth-mode", "", "Override auth mode from config (anonymous or oauth)")
 
-func init() {
-	serveCmd.Flags().String("address", ":8080", "Address to listen on")
-	serveCmd.Flags().String("internal-address", ":8081", "Address to listen on for internal endpoints (health, readiness, version)")
-	serveCmd.Flags().String("config", "", "Path to configuration file (YAML format, required)")
-	serveCmd.Flags().String("auth-mode", "", "Override auth mode from config (anonymous or oauth)")
-
-	err := viper.BindPFlag("address", serveCmd.Flags().Lookup("address"))
+	err := viper.BindPFlag("address", cmd.Flags().Lookup("address"))
 	if err != nil {
 		slog.Error("Failed to bind address flag", "error", err)
 		os.Exit(1)
 	}
-	err = viper.BindPFlag("internal-address", serveCmd.Flags().Lookup("internal-address"))
+	err = viper.BindPFlag("internal-address", cmd.Flags().Lookup("internal-address"))
 	if err != nil {
 		slog.Error("Failed to bind internal-address flag", "error", err)
 		os.Exit(1)
 	}
-	err = viper.BindPFlag("config", serveCmd.Flags().Lookup("config"))
+	err = viper.BindPFlag("config", cmd.Flags().Lookup("config"))
 	if err != nil {
 		slog.Error("Failed to bind config flag", "error", err)
 		os.Exit(1)
 	}
 
 	// Mark config as required
-	if err := serveCmd.MarkFlagRequired("config"); err != nil {
+	if err := cmd.MarkFlagRequired("config"); err != nil {
 		slog.Error("Failed to mark config flag as required", "error", err)
 		os.Exit(1)
 	}
+
+	return cmd
 }
 
-func runServe(cmd *cobra.Command, _ []string) error {
+func runServe(cmd *cobra.Command, opts *options) error {
 	ctx := context.Background()
 
 	// Load and validate configuration
@@ -162,8 +166,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// Build application using the builder pattern
 	address := viper.GetString("address")
 	internalAddress := viper.GetString("internal-address")
-	app, err := registryapp.NewRegistryApp(
-		ctx,
+	appOpts := []registryapp.RegistryAppOptions{
 		registryapp.WithConfig(cfg),
 		registryapp.WithAddress(address),
 		registryapp.WithInternalAddress(internalAddress),
@@ -171,7 +174,13 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		registryapp.WithTracerProvider(tel.TracerProvider()),
 		registryapp.WithMetricsHandler(tel.MetricsHandler()),
 		registryapp.WithAuditLogger(logger),
-	)
+	}
+	if opts != nil && opts.authenticatorFactory != nil {
+		appOpts = append(appOpts,
+			registryapp.WithAuthenticatorFactory(adaptAuthenticatorFactory(opts.authenticatorFactory)),
+		)
+	}
+	app, err := registryapp.NewRegistryApp(ctx, appOpts...)
 	if err != nil {
 		return fmt.Errorf("failed to build application: %w", err)
 	}

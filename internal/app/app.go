@@ -23,6 +23,9 @@ type RegistryApp struct {
 	// Lifecycle management
 	ctx        context.Context
 	cancelFunc context.CancelFunc
+	// closeAuth cancels the authenticator context and runs any custom close hook.
+	// Stop calls it once the HTTP servers have drained.
+	closeAuth func()
 	// closeAudit writes pending refusal summaries and closes the audit log
 	// the app owns. Stop calls it once the HTTP servers have drained.
 	closeAudit func()
@@ -86,6 +89,10 @@ func (app *RegistryApp) Stop(timeout time.Duration) error {
 		} else {
 			shutdownErr = internalErr
 		}
+	}
+
+	if app.closeAuth != nil {
+		app.closeAuth()
 	}
 
 	if app.closeAudit != nil {
