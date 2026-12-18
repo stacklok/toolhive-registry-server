@@ -1,4 +1,8 @@
 // Package app provides the entry point for the ToolHive Registry API application.
+//
+// The exported host-binary seam (Run, SetupLogging, Option, Authenticator, and
+// request-context helpers) is experimental and intended for embedding host
+// binaries; its API may change without notice.
 package app
 
 import (
@@ -40,8 +44,8 @@ data in Kubernetes.`,
 	// Add subcommands
 	root.AddCommand(newServeCmd(cfg))
 	root.AddCommand(newVersionCmd())
-	root.AddCommand(migrateCmd)
-	root.AddCommand(primeDbCmd)
+	root.AddCommand(newMigrateCmd())
+	root.AddCommand(newPrimeDbCmd())
 
 	return root
 }

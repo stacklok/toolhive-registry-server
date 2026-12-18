@@ -12,16 +12,18 @@ import (
 	"github.com/stacklok/toolhive-registry-server/internal/config"
 )
 
-var migrateDownCmd = &cobra.Command{
-	Use:   "down",
-	Short: "Revert database migrations",
-	Long: `Revert database migrations by rolling back changes.
+func newMigrateDownCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "down",
+		Short: "Revert database migrations",
+		Long: `Revert database migrations by rolling back changes.
 WARNING: This operation may result in data loss. Use with caution.
 
 By default, this command requires the --num-steps flag to specify how many
 migrations to revert. This is a safety measure to prevent accidental data loss.`,
-	SilenceUsage: true,
-	RunE:         runMigrateDown,
+		SilenceUsage: true,
+		RunE:         runMigrateDown,
+	}
 }
 
 func runMigrateDown(cmd *cobra.Command, _ []string) error {

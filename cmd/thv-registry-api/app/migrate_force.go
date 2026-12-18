@@ -12,10 +12,11 @@ import (
 	"github.com/stacklok/toolhive-registry-server/internal/config"
 )
 
-var migrateForceCmd = &cobra.Command{
-	Use:   "force VERSION",
-	Short: "Record a schema version without running migrations",
-	Long: `Record VERSION as the current schema version and clear the dirty flag,
+func newMigrateForceCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "force VERSION",
+		Short: "Record a schema version without running migrations",
+		Long: `Record VERSION as the current schema version and clear the dirty flag,
 without running any migration. Use -1 to record no version.
 
 This is the recovery for a migration that failed part-way and left the schema
@@ -23,9 +24,10 @@ version dirty. It does not change the schema: first make the schema match
 VERSION by hand (finish or undo the failed migration), then force VERSION.
 Forcing a version the schema does not match corrupts later migrations.
 See "Recovering from a dirty schema version" in docs/database.md.`,
-	Args:         cobra.ExactArgs(1),
-	SilenceUsage: true,
-	RunE:         runMigrateForce,
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
+		RunE:         runMigrateForce,
+	}
 }
 
 func runMigrateForce(cmd *cobra.Command, args []string) error {

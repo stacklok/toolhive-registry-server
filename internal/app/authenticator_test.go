@@ -152,6 +152,79 @@ func TestBuildAuth_CustomFactoryValidationAndErrors(t *testing.T) {
 		assert.ErrorIs(t, receivedCtx.Err(), context.Canceled, "factory context must be canceled on error")
 	})
 
+	t.Run("factory error closes returned authenticator if non-nil", func(t *testing.T) {
+		t.Parallel()
+		var closed atomic.Int32
+		var receivedCtx context.Context
+		cfg := &registryAppConfig{
+			config: &config.Config{
+				Auth: &config.AuthConfig{
+					Mode: config.AuthModeOAuth,
+					OAuth: &config.OAuthConfig{
+						Providers: []config.OAuthProviderConfig{{
+							Name:      "idp",
+							IssuerURL: "https://idp.example.com",
+							Audience:  "registry",
+						}},
+					},
+				},
+			},
+			authFactory: func(ctx context.Context, _ *config.AuthConfig) (*Authenticator, error) {
+				receivedCtx = ctx
+				return &Authenticator{
+					Close: func() error {
+						closed.Add(1)
+						return nil
+					},
+				}, errors.New("partial init failed")
+			},
+		}
+
+		closeAuth, err := buildAuth(context.Background(), cfg)
+		require.Error(t, err)
+		assert.Nil(t, closeAuth)
+		assert.Contains(t, err.Error(), "partial init failed")
+		assert.ErrorIs(t, receivedCtx.Err(), context.Canceled)
+		assert.Equal(t, int32(1), closed.Load())
+	})
+
+	t.Run("non-nil authenticator with nil middleware fails build and closes hook", func(t *testing.T) {
+		t.Parallel()
+		var closed atomic.Int32
+		var receivedCtx context.Context
+		cfg := &registryAppConfig{
+			config: &config.Config{
+				Auth: &config.AuthConfig{
+					Mode: config.AuthModeOAuth,
+					OAuth: &config.OAuthConfig{
+						Providers: []config.OAuthProviderConfig{{
+							Name:      "idp",
+							IssuerURL: "https://idp.example.com",
+							Audience:  "registry",
+						}},
+					},
+				},
+			},
+			authFactory: func(ctx context.Context, _ *config.AuthConfig) (*Authenticator, error) {
+				receivedCtx = ctx
+				return &Authenticator{
+					Middleware: nil,
+					Close: func() error {
+						closed.Add(1)
+						return nil
+					},
+				}, nil
+			},
+		}
+
+		closeAuth, err := buildAuth(context.Background(), cfg)
+		require.Error(t, err)
+		assert.Nil(t, closeAuth)
+		assert.Contains(t, err.Error(), "returned nil middleware")
+		assert.ErrorIs(t, receivedCtx.Err(), context.Canceled)
+		assert.Equal(t, int32(1), closed.Load())
+	})
+
 	t.Run("oauth mode with nil OAuth fails without calling factory", func(t *testing.T) {
 		t.Parallel()
 		var called atomic.Bool
@@ -217,92 +290,54 @@ func TestBuildAuth_DeclineFallsBackToUpstream(t *testing.T) {
 	iss := newTestIssuer(t)
 	token := iss.token(t, jwt.MapClaims{"sub": "upstream-user"})
 
-	tests := []struct {
-		name               string
-		factory            func(declinedClosed *atomic.Int32, gotCtx *context.Context) AuthenticatorFactory
-		wantDeclinedClosed int32
-	}{
-		{
-			name: "returns nil authenticator",
-			factory: func(_ *atomic.Int32, gotCtx *context.Context) AuthenticatorFactory {
-				return func(ctx context.Context, cfg *config.AuthConfig) (*Authenticator, error) {
-					*gotCtx = ctx
-					// Simulate declining when a provider uses introspectionUrl.
-					for _, p := range cfg.OAuth.Providers {
-						if p.IntrospectionURL != "" {
-							return nil, nil
-						}
-					}
-					return nil, errors.New("expected introspection provider")
+	authCfg := iss.authConfig()
+	authCfg.OAuth.ResourceURL = "https://registry.example.com"
+	authCfg.OAuth.Providers[0].IntrospectionURL = iss.URL + "/introspect"
+
+	var declinedCtx context.Context
+	cfg := &registryAppConfig{
+		config: &config.Config{Auth: authCfg},
+		authFactory: func(ctx context.Context, authCfg *config.AuthConfig) (*Authenticator, error) {
+			declinedCtx = ctx
+			// Simulate declining when a provider uses introspectionUrl.
+			for _, p := range authCfg.OAuth.Providers {
+				if p.IntrospectionURL != "" {
+					return nil, nil
 				}
-			},
-			wantDeclinedClosed: 0,
-		},
-		{
-			name: "returns authenticator with nil middleware and close hook",
-			factory: func(declinedClosed *atomic.Int32, gotCtx *context.Context) AuthenticatorFactory {
-				return func(ctx context.Context, _ *config.AuthConfig) (*Authenticator, error) {
-					*gotCtx = ctx
-					return &Authenticator{
-						Middleware: nil,
-						Close: func() error {
-							declinedClosed.Add(1)
-							return nil
-						},
-					}, nil
-				}
-			},
-			wantDeclinedClosed: 1,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			authCfg := iss.authConfig()
-			authCfg.OAuth.ResourceURL = "https://registry.example.com"
-			authCfg.OAuth.Providers[0].IntrospectionURL = iss.URL + "/introspect"
-
-			var declinedClosed atomic.Int32
-			var declinedCtx context.Context
-			cfg := &registryAppConfig{
-				config:      &config.Config{Auth: authCfg},
-				authFactory: tt.factory(&declinedClosed, &declinedCtx),
 			}
-
-			closeAuth, err := buildAuth(context.Background(), cfg)
-			require.NoError(t, err)
-			defer closeAuth()
-
-			assert.Equal(t, tt.wantDeclinedClosed, declinedClosed.Load())
-			require.NotNil(t, declinedCtx)
-			assert.ErrorIs(t, declinedCtx.Err(), context.Canceled, "declined factory context must be canceled immediately")
-			require.NotNil(t, cfg.authMiddleware)
-			require.NotNil(t, cfg.authInfoHandler)
-
-			// Verify the fallback upstream middleware validates tokens from testIssuer.
-			var gotSub string
-			handler := cfg.authMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				gotSub, _ = auth.IdentityFromContext(r.Context())
-				w.WriteHeader(http.StatusOK)
-			}))
-
-			rr := httptest.NewRecorder()
-			req := httptest.NewRequest(http.MethodGet, "/test", nil)
-			req.Header.Set("Authorization", "Bearer "+token)
-			handler.ServeHTTP(rr, req)
-			assert.Equal(t, http.StatusOK, rr.Code)
-			assert.Equal(t, "upstream-user", gotSub)
-
-			// Verify invalid token is rejected by upstream middleware.
-			rrBad := httptest.NewRecorder()
-			reqBad := httptest.NewRequest(http.MethodGet, "/test", nil)
-			reqBad.Header.Set("Authorization", "Bearer not-a-jwt")
-			handler.ServeHTTP(rrBad, reqBad)
-			assert.Equal(t, http.StatusUnauthorized, rrBad.Code)
-		})
+			return nil, errors.New("expected introspection provider")
+		},
 	}
+
+	closeAuth, err := buildAuth(context.Background(), cfg)
+	require.NoError(t, err)
+	defer closeAuth()
+
+	require.NotNil(t, declinedCtx)
+	assert.ErrorIs(t, declinedCtx.Err(), context.Canceled, "declined factory context must be canceled immediately")
+	require.NotNil(t, cfg.authMiddleware)
+	require.NotNil(t, cfg.authInfoHandler)
+
+	// Verify the fallback upstream middleware validates tokens from testIssuer.
+	var gotSub string
+	handler := cfg.authMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSub, _ = auth.IdentityFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	handler.ServeHTTP(rr, req)
+	assert.Equal(t, http.StatusOK, rr.Code)
+	assert.Equal(t, "upstream-user", gotSub)
+
+	// Verify invalid token is rejected by upstream middleware.
+	rrBad := httptest.NewRecorder()
+	reqBad := httptest.NewRequest(http.MethodGet, "/test", nil)
+	reqBad.Header.Set("Authorization", "Bearer not-a-jwt")
+	handler.ServeHTTP(rrBad, reqBad)
+	assert.Equal(t, http.StatusUnauthorized, rrBad.Code)
 }
 
 func TestNewRegistryApp_StartupFailureClosesCustomAuthenticator(t *testing.T) {

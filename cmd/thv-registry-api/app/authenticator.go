@@ -38,18 +38,7 @@ type Option func(*options)
 
 // Authenticator holds an inner HTTP authentication middleware and an optional
 // Close hook invoked during graceful shutdown.
-type Authenticator struct {
-	// Middleware authenticates incoming HTTP requests before authorization,
-	// audit, and API handlers run. Public paths, Cedar anonymous admission,
-	// /.well-known/oauth-protected-resource, and audit middlewares remain
-	// managed upstream.
-	Middleware func(http.Handler) http.Handler
-
-	// Close is an optional cleanup function invoked once after HTTP servers
-	// drain during shutdown (or if startup fails after construction), allowing
-	// background goroutines such as JWKS refreshers to stop cleanly.
-	Close func() error
-}
+type Authenticator = registryapp.Authenticator
 
 // AuthenticatorConfig carries the OAuth/OIDC settings needed to construct a
 // custom authenticator.
@@ -99,10 +88,10 @@ func (p OAuthProviderConfig) GetClientSecret() (string, error) {
 // anonymous mode). The supplied ctx is canceled during graceful shutdown after
 // HTTP servers drain, or if startup fails after the factory returns.
 //
-// Returning (nil, nil) or an Authenticator with a nil Middleware declines the
-// configuration and falls back to the built-in upstream authenticator (for
-// example, when a provider uses IntrospectionURL). Returning a non-nil error
-// aborts server startup.
+// Returning (nil, nil) declines the configuration and falls back to the
+// built-in upstream authenticator (for example, when a provider uses
+// IntrospectionURL). Returning a non-nil Authenticator with a nil Middleware,
+// or returning a non-nil error, aborts server startup.
 type AuthenticatorFactory func(ctx context.Context, cfg AuthenticatorConfig) (*Authenticator, error)
 
 // WithAuthenticatorFactory installs a custom factory for the inner
@@ -178,14 +167,7 @@ func adaptAuthenticatorFactory(factory AuthenticatorFactory) registryapp.Authent
 		return nil
 	}
 	return func(ctx context.Context, cfg *config.AuthConfig) (*registryapp.Authenticator, error) {
-		custom, err := factory(ctx, authenticatorConfigFromInternal(cfg))
-		if err != nil || custom == nil {
-			return nil, err
-		}
-		return &registryapp.Authenticator{
-			Middleware: custom.Middleware,
-			Close:      custom.Close,
-		}, nil
+		return factory(ctx, authenticatorConfigFromInternal(cfg))
 	}
 }
 

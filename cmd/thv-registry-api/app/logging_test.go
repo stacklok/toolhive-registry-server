@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -54,11 +55,26 @@ func TestSetupLoggingAndNewRootCmd(t *testing.T) { //nolint:paralleltest // muta
 		assert.Equal(t, sub, found.Name())
 	}
 
-	// NewRootCmd accepts WithAuthenticatorFactory and nil options cleanly.
+	// NewRootCmd accepts WithAuthenticatorFactory and nil options cleanly,
+	// producing independent subcommand trees on each call without clobbering
+	// serve's --config viper binding.
 	rootCustom := NewRootCmd(nil, WithAuthenticatorFactory(func(_ context.Context, _ AuthenticatorConfig) (*Authenticator, error) {
 		return nil, nil
 	}))
 	require.NotNil(t, rootCustom)
+	for _, sub := range []string{"serve", "version", "migrate", "prime-db"} {
+		a, _, err := rootDefault.Find([]string{sub})
+		require.NoError(t, err)
+		b, _, err := rootCustom.Find([]string{sub})
+		require.NoError(t, err)
+		assert.NotSame(t, a, b, "repeated NewRootCmd calls must create independent %s subcommands", sub)
+	}
+
+	serveCmd, _, err := rootCustom.Find([]string{"serve"})
+	require.NoError(t, err)
+	require.NoError(t, serveCmd.Flags().Set("config", "/tmp/test-config.yaml"))
+	assert.Equal(t, "/tmp/test-config.yaml", viper.GetString("config"))
+
 	rootCustom.SetArgs([]string{"--help"})
 	rootCustom.SetOut(&bytes.Buffer{})
 	require.NoError(t, rootCustom.Execute())

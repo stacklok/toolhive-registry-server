@@ -55,10 +55,18 @@ var defaultPublicPaths = []string{"/openapi.json", "/.well-known"}
 type RegistryAppOptions func(*registryAppConfig) error
 
 // Authenticator holds a custom inner authentication middleware and an optional
-// close hook invoked when the application stops or fails to start.
+// Close hook invoked when the application stops or fails to start.
 type Authenticator struct {
+	// Middleware authenticates incoming HTTP requests before authorization,
+	// audit, and API handlers run. Public paths, Cedar anonymous admission,
+	// /.well-known/oauth-protected-resource, and audit middlewares remain
+	// managed upstream.
 	Middleware func(http.Handler) http.Handler
-	Close      func() error
+
+	// Close is an optional cleanup function invoked once after HTTP servers
+	// drain during shutdown (or if startup fails after construction), allowing
+	// background goroutines such as JWKS refreshers to stop cleanly.
+	Close func() error
 }
 
 // AuthenticatorFactory constructs a custom inner authentication middleware from
@@ -66,9 +74,9 @@ type Authenticator struct {
 //
 // The factory is called only when auth.mode is oauth. ctx is canceled when
 // RegistryApp.Stop runs (after HTTP servers drain) or if NewRegistryApp fails
-// after calling the factory. Returning (nil, nil) or an Authenticator with a
-// nil Middleware declines the configuration and falls back to the default
-// upstream authenticator.
+// after calling the factory. Returning (nil, nil) declines the configuration
+// and falls back to the default upstream authenticator. Returning a non-nil
+// Authenticator with a nil Middleware is treated as an error.
 type AuthenticatorFactory func(ctx context.Context, cfg *config.AuthConfig) (*Authenticator, error)
 
 // registryAppBuilder builds a RegistryApp using the builder pattern
@@ -884,9 +892,10 @@ func buildAuth(ctx context.Context, cfg *registryAppConfig) (func(), error) {
 
 // buildCustomAuth attempts to construct the inner authenticator via
 // cfg.authFactory in OAuth mode. It returns used=false when the factory
-// declines (returning nil or a nil Middleware) so buildAuth falls back to the
-// default upstream authenticator; in that case the factory's context is
-// canceled immediately and any returned Close hook is invoked.
+// declines by returning (nil, nil) so buildAuth falls back to the default
+// upstream authenticator; in that case the factory's context is canceled
+// immediately. Returning a non-nil Authenticator with a nil Middleware is
+// treated as an error.
 func buildCustomAuth(ctx context.Context, cfg *registryAppConfig) (bool, func(), error) {
 	if cfg.config.Auth.OAuth == nil {
 		return false, nil, fmt.Errorf("failed to build auth middleware: oauth configuration is required for oauth mode")
@@ -899,17 +908,26 @@ func buildCustomAuth(ctx context.Context, cfg *registryAppConfig) (bool, func(),
 	custom, err := cfg.authFactory(authCtx, cfg.config.Auth)
 	if err != nil {
 		cancelAuth()
-		return false, nil, fmt.Errorf("failed to build auth middleware: %w", err)
-	}
-	if custom == nil || custom.Middleware == nil {
-		cancelAuth()
 		if custom != nil && custom.Close != nil {
 			if closeErr := custom.Close(); closeErr != nil {
-				slog.Error("Failed to close declined authenticator", "error", closeErr)
+				slog.Error("Failed to close authenticator after factory error", "error", closeErr)
 			}
 		}
+		return false, nil, fmt.Errorf("failed to build auth middleware: %w", err)
+	}
+	if custom == nil {
+		cancelAuth()
 		slog.Info("Custom authenticator declined configuration; falling back to default authenticator")
 		return false, nil, nil
+	}
+	if custom.Middleware == nil {
+		cancelAuth()
+		if custom.Close != nil {
+			if closeErr := custom.Close(); closeErr != nil {
+				slog.Error("Failed to close authenticator with nil middleware", "error", closeErr)
+			}
+		}
+		return false, nil, fmt.Errorf("failed to build auth middleware: custom authenticator returned nil middleware")
 	}
 
 	closeAuth := sync.OnceFunc(func() {
@@ -944,7 +962,7 @@ func requireVerifiedClaims(
 	}
 	return func(next http.Handler) http.Handler {
 		guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !auth.IsAnonymous(r.Context()) && auth.ClaimsFromContext(r.Context()) == nil {
+			if auth.ClaimsFromContext(r.Context()) == nil {
 				slog.Error("Custom authenticator forwarded request without verified claims",
 					"remote_addr", r.RemoteAddr,
 					"path", r.URL.Path)
