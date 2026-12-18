@@ -42,23 +42,17 @@ func waitForMigrations(
 	status := ""
 	for {
 		version, dirty, found, err := read(ctx)
-		switch {
-		case err != nil && ctx.Err() != nil && status != "":
-			// The deadline cut the read short; keep the last state observed.
-		case err != nil:
-			status = fmt.Sprintf("cannot read the schema version: %v", err)
-		case found && version > database.LatestSchemaVersion:
-			return fmt.Errorf("database schema version %d is newer than the %d this server supports; "+
-				"run a server release that includes it", version, database.LatestSchemaVersion)
-		case found && version == database.LatestSchemaVersion && !dirty:
+		ready, observed, fatal := classifySchema(version, dirty, found, err)
+		if fatal != nil {
+			return fatal
+		}
+		if ready {
 			slog.Info("Database schema is up to date", "version", version)
 			return nil
-		case !found:
-			status = "the schema has not been migrated yet"
-		case dirty:
-			status = fmt.Sprintf("schema version %d is dirty (a migration is running or failed)", version)
-		default:
-			status = fmt.Sprintf("schema version %d, need %d", version, database.LatestSchemaVersion)
+		}
+		// A read the deadline cut short says nothing new; keep the last state seen.
+		if err == nil || ctx.Err() == nil || status == "" {
+			status = observed
 		}
 		slog.Info("Waiting for database migrations (database.skipMigrations is set)", "status", status)
 
@@ -71,6 +65,26 @@ func waitForMigrations(
 			return ctx.Err()
 		case <-time.After(interval):
 		}
+	}
+}
+
+// classifySchema decides what one read of the version row means: ready, a
+// failure that waiting cannot fix, or a state to wait out (described by status).
+func classifySchema(version uint, dirty, found bool, err error) (ready bool, status string, fatal error) {
+	switch {
+	case err != nil:
+		return false, fmt.Sprintf("cannot read the schema version: %v", err), nil
+	case !found:
+		return false, "the schema has not been migrated yet", nil
+	case version > database.LatestSchemaVersion:
+		return false, "", fmt.Errorf("database schema version %d is newer than the %d this server supports; "+
+			"run a server release that includes it", version, database.LatestSchemaVersion)
+	case dirty:
+		return false, fmt.Sprintf("schema version %d is dirty (a migration is running or failed)", version), nil
+	case version < database.LatestSchemaVersion:
+		return false, fmt.Sprintf("schema version %d, need %d", version, database.LatestSchemaVersion), nil
+	default:
+		return true, "", nil
 	}
 }
 
