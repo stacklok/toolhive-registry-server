@@ -42,7 +42,7 @@ func IsAnonymous(ctx context.Context) bool {
 // caller refused by Cedar mode: a Bearer challenge that, under OAuth, points
 // at the protected resource metadata so clients can discover how to sign in.
 func AnonymousChallenge(cfg *config.AuthConfig) func(*http.Request) string {
-	value := `Bearer realm="` + defaultRealm + `"`
+	value := `Bearer realm="` + DefaultRealm + `"`
 	if cfg != nil && cfg.OAuth != nil {
 		if cfg.OAuth.Realm != "" {
 			value = `Bearer realm="` + sanitizeHeaderValue(cfg.OAuth.Realm) + `"`

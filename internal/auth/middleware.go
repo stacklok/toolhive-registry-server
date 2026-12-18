@@ -20,15 +20,15 @@ import (
 // errAllProvidersFailed indicates all providers failed during sequential fallback
 var errAllProvidersFailed = errors.New("all providers failed to validate token")
 
-// RFC 6750 Section 3 error codes
+// RFC 6750 Section 3 error codes.
 const (
-	// errorCodeInvalidRequest indicates the request is missing a required parameter,
+	// ErrorCodeInvalidRequest indicates the request is missing a required parameter,
 	// includes an unsupported parameter or parameter value, or is otherwise malformed.
-	errorCodeInvalidRequest = "invalid_request"
+	ErrorCodeInvalidRequest = "invalid_request"
 
-	// errorCodeInvalidToken indicates the access token provided is expired, revoked,
+	// ErrorCodeInvalidToken indicates the access token provided is expired, revoked,
 	// malformed, or invalid for other reasons.
-	errorCodeInvalidToken = "invalid_token"
+	ErrorCodeInvalidToken = "invalid_token"
 )
 
 // validationResult contains the outcome of token validation
@@ -63,8 +63,8 @@ type namedValidator struct {
 	Validator    tokenValidatorInterface
 }
 
-// defaultRealm is the default protection space identifier
-const defaultRealm = "mcp-registry"
+// DefaultRealm is the default protection space identifier.
+const DefaultRealm = "mcp-registry"
 
 // validatorFactory creates token validators from configuration.
 type validatorFactory func(ctx context.Context, cfg auth.TokenValidatorConfig) (tokenValidatorInterface, error)
@@ -98,7 +98,7 @@ func newMultiProviderMiddleware(
 
 	// Apply default realm if not specified
 	if realm == "" {
-		realm = defaultRealm
+		realm = DefaultRealm
 	}
 
 	m := &multiProviderMiddleware{
@@ -138,7 +138,7 @@ func (m *multiProviderMiddleware) Middleware(next http.Handler) http.Handler {
 				reason = auditmw.ReasonMissingToken
 			}
 			auditmw.MarkAuthenticationRefusal(r.Context(), reason, audit.Target{})
-			m.writeError(w, http.StatusUnauthorized, errorCodeInvalidRequest, "missing or malformed authorization header")
+			m.writeError(w, http.StatusUnauthorized, ErrorCodeInvalidRequest, "missing or malformed authorization header")
 			return
 		}
 
@@ -149,7 +149,7 @@ func (m *multiProviderMiddleware) Middleware(next http.Handler) http.Handler {
 				"remote_addr", r.RemoteAddr,
 				"path", r.URL.Path)
 			auditmw.MarkAuthenticationRefusal(r.Context(), auditmw.ReasonInvalidToken, audit.Target{})
-			m.writeError(w, http.StatusUnauthorized, errorCodeInvalidToken, "token validation failed")
+			m.writeError(w, http.StatusUnauthorized, ErrorCodeInvalidToken, "token validation failed")
 			return
 		}
 
@@ -215,23 +215,29 @@ func sanitizeHeaderValue(s string) string {
 	return s
 }
 
-// writeError writes a JSON error response with RFC 6750 compliant WWW-Authenticate header.
-// The errCode parameter should be one of the RFC 6750 error codes (invalid_request, invalid_token).
-func (m *multiProviderMiddleware) writeError(w http.ResponseWriter, status int, errCode, description string) {
+// WriteError writes a JSON error response with an RFC 6750 compliant
+// WWW-Authenticate Bearer challenge, sanitizing header values against header
+// injection. When realm is empty, DefaultRealm is used.
+func WriteError(w http.ResponseWriter, realm, resourceURL string, status int, errCode, description string) {
+	if realm == "" {
+		realm = DefaultRealm
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 
 	// Sanitize values to prevent header injection
-	realm := sanitizeHeaderValue(m.realm)
-	resourceURL := sanitizeHeaderValue(m.resourceURL)
-	sanitizedDescription := sanitizeHeaderValue(description)
+	safeRealm := sanitizeHeaderValue(realm)
+	safeResourceURL := sanitizeHeaderValue(resourceURL)
+	safeErrCode := sanitizeHeaderValue(errCode)
+	safeDescription := sanitizeHeaderValue(description)
 
 	// Build WWW-Authenticate header with error codes per RFC 6750 Section 3
 	wwwAuth := fmt.Sprintf(`Bearer realm="%s", error="%s", error_description="%s"`,
-		realm, errCode, sanitizedDescription)
-	if resourceURL != "" {
+		safeRealm, safeErrCode, safeDescription)
+	if safeResourceURL != "" {
 		wwwAuth = fmt.Sprintf(
 			`Bearer realm="%s", error="%s", error_description="%s", resource_metadata="%s/.well-known/oauth-protected-resource"`,
-			realm, errCode, sanitizedDescription, resourceURL)
+			safeRealm, safeErrCode, safeDescription, safeResourceURL)
 	}
 	w.Header().Set("WWW-Authenticate", wwwAuth)
 	w.WriteHeader(status)
@@ -245,6 +251,12 @@ func (m *multiProviderMiddleware) writeError(w http.ResponseWriter, status int, 
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		slog.Error("Failed to encode error response", "error", err)
 	}
+}
+
+// writeError writes a JSON error response with RFC 6750 compliant WWW-Authenticate header.
+// The errCode parameter should be one of the RFC 6750 error codes (invalid_request, invalid_token).
+func (m *multiProviderMiddleware) writeError(w http.ResponseWriter, status int, errCode, description string) {
+	WriteError(w, m.realm, m.resourceURL, status, errCode, description)
 }
 
 // WrapWithPublicPaths wraps an auth middleware to bypass authentication for public paths.

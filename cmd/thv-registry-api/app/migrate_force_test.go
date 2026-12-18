@@ -35,8 +35,8 @@ func TestParseForceVersion(t *testing.T) {
 
 func TestMigrateForceIsRegistered(t *testing.T) {
 	t.Parallel()
-	cmd, _, err := migrateCmd.Find([]string{"force"})
+	cmd, _, err := newMigrateCmd().Find([]string{"force"})
 	require.NoError(t, err)
-	require.Equal(t, migrateForceCmd, cmd)
+	require.Equal(t, "force", cmd.Name())
 	require.Error(t, cmd.Args(cmd, nil), "force needs a version")
 }

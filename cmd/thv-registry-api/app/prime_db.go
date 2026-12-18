@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 	"golang.org/x/term"
 
 	"github.com/stacklok/toolhive-registry-server/database"
@@ -24,10 +23,11 @@ const (
 	fixedRoleName = "toolhive_registry_server"
 )
 
-var primeDbCmd = &cobra.Command{
-	Use:   "prime-db [username]",
-	Short: "Prime the database with role and user",
-	Long: `Prime the database by creating the required role and user.
+func newPrimeDbCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "prime-db [username]",
+		Short: "Prime the database with role and user",
+		Long: `Prime the database by creating the required role and user.
 
 This command:
 - Creates the role 'toolhive_registry_server' if it doesn't exist
@@ -36,26 +36,21 @@ This command:
 - Reads the password from STDIN
 
 The command uses the --config option to connect to the database.`,
-	Args:         cobra.ExactArgs(1),
-	SilenceUsage: true,
-	RunE:         runPrimeDb,
-}
-
-func init() {
-	primeDbCmd.Flags().String("config", "", "Path to configuration file (YAML format, required)")
-	primeDbCmd.Flags().Bool("dry-run", false, "Print the SQL that would be executed to standard output")
-
-	err := viper.BindPFlag("config", primeDbCmd.Flags().Lookup("config"))
-	if err != nil {
-		slog.Error("Failed to bind config flag", "error", err)
-		os.Exit(1)
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
+		RunE:         runPrimeDb,
 	}
 
+	cmd.Flags().String("config", "", "Path to configuration file (YAML format, required)")
+	cmd.Flags().Bool("dry-run", false, "Print the SQL that would be executed to standard output")
+
 	// Mark config as required
-	if err := primeDbCmd.MarkFlagRequired("config"); err != nil {
+	if err := cmd.MarkFlagRequired("config"); err != nil {
 		slog.Error("Failed to mark config flag as required", "error", err)
 		os.Exit(1)
 	}
+
+	return cmd
 }
 
 func runPrimeDb(cmd *cobra.Command, args []string) error {

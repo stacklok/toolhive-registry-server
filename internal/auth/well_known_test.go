@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/stacklok/toolhive-registry-server/internal/config"
 )
 
 func TestNewProtectedResourceHandler(t *testing.T) {
@@ -101,4 +103,60 @@ func TestNewProtectedResourceHandler_ValidationErrors(t *testing.T) {
 			assert.Contains(t, err.Error(), tt.wantErr)
 		})
 	}
+}
+
+func TestNewAuthInfoHandler(t *testing.T) {
+	t.Parallel()
+
+	t.Run("returns nil when not configured for oauth with providers", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct {
+			name string
+			cfg  *config.AuthConfig
+		}{
+			{name: "nil config", cfg: nil},
+			{name: "anonymous mode", cfg: &config.AuthConfig{Mode: config.AuthModeAnonymous}},
+			{name: "oauth mode with nil oauth", cfg: &config.AuthConfig{Mode: config.AuthModeOAuth}},
+			{name: "oauth mode with no providers", cfg: &config.AuthConfig{
+				Mode:  config.AuthModeOAuth,
+				OAuth: &config.OAuthConfig{ResourceURL: "https://registry.example.com"},
+			}},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				h, err := NewAuthInfoHandler(tt.cfg)
+				require.NoError(t, err)
+				assert.Nil(t, h)
+			})
+		}
+	})
+
+	t.Run("builds RFC 9728 handler from oauth providers", func(t *testing.T) {
+		t.Parallel()
+		cfg := &config.AuthConfig{
+			Mode: config.AuthModeOAuth,
+			OAuth: &config.OAuthConfig{
+				ResourceURL: "https://registry.example.com",
+				Providers: []config.OAuthProviderConfig{
+					{Name: "p1", IssuerURL: "https://idp1.example.com", Audience: "reg"},
+					{Name: "p2", IssuerURL: "https://idp2.example.com", Audience: "reg"},
+				},
+			},
+		}
+
+		h, err := NewAuthInfoHandler(cfg)
+		require.NoError(t, err)
+		require.NotNil(t, h)
+
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-protected-resource", nil))
+		require.Equal(t, http.StatusOK, rr.Code)
+
+		var metadata protectedResourceMetadata
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &metadata))
+		assert.Equal(t, "https://registry.example.com", metadata.Resource)
+		assert.Equal(t, []string{"https://idp1.example.com", "https://idp2.example.com"}, metadata.AuthorizationServers)
+		assert.Equal(t, []string{"header"}, metadata.BearerMethodsSupported)
+	})
 }
