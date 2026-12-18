@@ -102,6 +102,16 @@ func TestWaitForMigrationsStopsOnCancel(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 }
 
+func TestSchemaVersionFromRow(t *testing.T) {
+	t.Parallel()
+	version, dirty := schemaVersionFromRow(-1, true)
+	assert.Equal(t, uint(0), version)
+	assert.True(t, dirty, "a failed revert of the first migration is a dirty schema")
+	version, dirty = schemaVersionFromRow(29, false)
+	assert.Equal(t, uint(29), version)
+	assert.False(t, dirty)
+}
+
 func TestIsMissingVersionTable(t *testing.T) {
 	t.Parallel()
 	assert.True(t, isMissingVersionTable(&pgconn.PgError{Code: "42P01"}), "undefined table")

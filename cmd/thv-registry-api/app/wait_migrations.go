@@ -86,13 +86,24 @@ func databaseSchemaVersionReader(pool *pgxpool.Pool, schema string) schemaVersio
 		err := pool.QueryRow(ctx, query).Scan(&version, &dirty)
 		switch {
 		case err == nil:
-			return uint(version), dirty, true, nil
+			v, d := schemaVersionFromRow(version, dirty)
+			return v, d, true, nil
 		case errors.Is(err, pgx.ErrNoRows) || isMissingVersionTable(err):
 			return 0, false, false, nil
 		default:
 			return 0, false, false, err
 		}
 	}
+}
+
+// schemaVersionFromRow converts the version row. golang-migrate records -1,
+// dirty, when the first migration's revert fails part-way; that is a dirty
+// schema, not a version newer than this server.
+func schemaVersionFromRow(version int64, dirty bool) (uint, bool) {
+	if version < 0 {
+		return 0, true
+	}
+	return uint(version), dirty
 }
 
 // isMissingVersionTable reports whether err means the version table, or the

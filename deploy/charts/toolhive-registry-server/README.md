@@ -180,6 +180,7 @@ around it; keep derived values to names and paths.
 | migrationJob.extraVolumeMounts | list | `[]` | Volume mounts for the migration container, referencing `migrationJob.extraVolumes`. Rendered with `tpl`, like `extraEnv`. |
 | migrationJob.extraVolumes | list | `[]` | Additional volumes for the migration pod, for example a PostgreSQL password file. Rendered with `tpl`, like `extraEnv`. |
 | migrationJob.resources | object | `{}` | CPU and memory requests and limits for the migration container. |
+| migrationJob.serviceAccountName | string | `""` | Name of an existing ServiceAccount for the migration Job. Leave empty to run the Job as the namespace's `default` ServiceAccount with no API token mounted. Set it when the migration user authenticates through the pod's identity, as with `config.database.dynamicAuth` on AWS RDS IAM. The chart's own ServiceAccount does not exist yet when the pre-install hook runs, so it cannot be used here. |
 | nameOverride | string | `""` | Override the chart name used in resource labels and generated names. |
 | nodeSelector | object | `{}` | Node labels that Registry Server pods require for scheduling. |
 | podAnnotations | object | `{}` | Additional annotations on Registry Server pods. |

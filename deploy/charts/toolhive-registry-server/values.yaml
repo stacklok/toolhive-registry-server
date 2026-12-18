@@ -324,6 +324,13 @@ migrationJob:
   # -- Number of times Kubernetes retries a failed migration Job before the
   # install or upgrade fails.
   backoffLimit: 3
+  # -- Name of an existing ServiceAccount for the migration Job. Leave empty to
+  # run the Job as the namespace's `default` ServiceAccount with no API token
+  # mounted. Set it when the migration user authenticates through the pod's
+  # identity, as with `config.database.dynamicAuth` on AWS RDS IAM. The chart's own
+  # ServiceAccount does not exist yet when the pre-install hook runs, so it
+  # cannot be used here.
+  serviceAccountName: ""
   # -- CPU and memory requests and limits for the migration container.
   resources: {}
   # -- Environment variables for the migration container only, for example

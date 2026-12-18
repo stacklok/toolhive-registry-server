@@ -101,3 +101,38 @@ tests:
           content:
             name: pgpass
             mountPath: /secrets
+
+  - it: runs as the default ServiceAccount without an API token unless one is named
+    set:
+      migrationJob.enabled: true
+    template: templates/migration-job.yaml
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - notExists:
+          path: spec.template.spec.serviceAccountName
+
+  - it: runs as the named ServiceAccount, with its token, when one is set
+    set:
+      migrationJob.enabled: true
+      migrationJob.serviceAccountName: migrator
+    template: templates/migration-job.yaml
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: migrator
+      - notExists:
+          path: spec.template.spec.automountServiceAccountToken
+
+  - it: deletes the hook ConfigMap once the hooks succeed
+    set:
+      migrationJob.enabled: true
+    template: templates/migration-job.yaml
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: before-hook-creation,hook-succeeded
