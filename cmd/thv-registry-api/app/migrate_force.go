@@ -46,7 +46,7 @@ func runMigrateForce(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to get yes flag: %w", err)
 	}
 
-	cfg, err := config.LoadConfig(config.WithConfigPath(configPath))
+	cfg, err := config.LoadConfig(config.WithConfigPath(configPath), config.WithDatabaseOnly())
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
 	}

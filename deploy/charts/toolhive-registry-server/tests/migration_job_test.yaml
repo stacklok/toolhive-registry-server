@@ -1,0 +1,148 @@
+suite: migration Job
+templates:
+  - templates/migration-job.yaml
+  - templates/configmap.yaml
+  - templates/deployment.yaml
+release:
+  name: rel
+set:
+  config.database.host: db.example.com
+tests:
+  - it: renders no Job by default and the server applies migrations itself
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/migration-job.yaml
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: skipMigrations
+        template: templates/configmap.yaml
+
+  - it: renders a pre-install and pre-upgrade hook Job that runs migrate up
+    set:
+      migrationJob.enabled: true
+    template: templates/migration-job.yaml
+    documentIndex: 1
+    asserts:
+      - isKind:
+          of: Job
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-install,pre-upgrade
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: [migrate, up, --config, /etc/registry-server/config.yaml, --yes]
+      - equal:
+          path: spec.template.spec.volumes[0].configMap.name
+          value: rel-toolhive-registry-server-migrate-config
+
+  - it: gives the hook ConfigMap an earlier weight than the Job
+    set:
+      migrationJob.enabled: true
+    template: templates/migration-job.yaml
+    documentIndex: 0
+    asserts:
+      - isKind:
+          of: ConfigMap
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-5"
+
+  - it: starts the server without migrations when the Job is enabled
+    set:
+      migrationJob.enabled: true
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^  skipMigrations: true$'
+
+  - it: keeps the migration environment out of the serving pod
+    set:
+      migrationJob.enabled: true
+      migrationJob.extraEnv:
+        - name: THV_REGISTRY_DATABASE_MIGRATIONPASSWORD
+          value: from-the-job
+    template: templates/deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: THV_REGISTRY_DATABASE_MIGRATIONPASSWORD
+            value: from-the-job
+
+  - it: puts the migration environment and volumes on the Job
+    set:
+      migrationJob.enabled: true
+      migrationJob.extraEnv:
+        - name: THV_REGISTRY_DATABASE_MIGRATIONPASSWORD
+          value: from-the-job
+      migrationJob.extraVolumes:
+        - name: pgpass
+          emptyDir: {}
+      migrationJob.extraVolumeMounts:
+        - name: pgpass
+          mountPath: /secrets
+    template: templates/migration-job.yaml
+    documentIndex: 1
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: THV_REGISTRY_DATABASE_MIGRATIONPASSWORD
+            value: from-the-job
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: pgpass
+            emptyDir: {}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: pgpass
+            mountPath: /secrets
+
+  - it: runs as the default ServiceAccount without an API token unless one is named
+    set:
+      migrationJob.enabled: true
+    template: templates/migration-job.yaml
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - notExists:
+          path: spec.template.spec.serviceAccountName
+
+  - it: runs as the named ServiceAccount, with its token, when one is set
+    set:
+      migrationJob.enabled: true
+      migrationJob.serviceAccountName: migrator
+    template: templates/migration-job.yaml
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: migrator
+      - notExists:
+          path: spec.template.spec.automountServiceAccountToken
+
+  - it: deletes the hook ConfigMap once the hooks succeed
+    set:
+      migrationJob.enabled: true
+    template: templates/migration-job.yaml
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: before-hook-creation,hook-succeeded
+
+  - it: keeps the Job pod out of the serving pods' selectors
+    set:
+      migrationJob.enabled: true
+    template: templates/migration-job.yaml
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels["app.kubernetes.io/component"]
+          value: migration
