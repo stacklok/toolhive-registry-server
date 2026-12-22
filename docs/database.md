@@ -23,6 +23,7 @@ The ToolHive Registry API server requires PostgreSQL for storing registry state 
 | `migrationPassword` | string | No | - | Database password for the migration user. Defaults to `password` when `migrationUser` equals `user`. Mutually exclusive with `dynamicAuth`. |
 | `database` | string | Yes | - | Database name |
 | `schema` | string | No | the database's default (`public`) | Schema that holds the registry's tables, types and migration version table. Created by the migration when missing. See [Using a dedicated schema](#using-a-dedicated-schema) |
+| `skipMigrations` | bool | No | `false` | Start `serve` without applying migrations, for deployments that run `migrate up` separately. See [Running migrations separately](#running-migrations-separately) |
 | `sslMode` | string | No | `require` | SSL mode (`disable`, `require`, `verify-ca`, `verify-full`) |
 | `maxOpenConns` | int | No | `25` | Maximum number of open connections to the database |
 | `maxIdleConns` | int | No | `5` | Maximum number of idle connections in the pool |
@@ -193,6 +194,10 @@ The server includes built-in database migration support to manage the database s
 ### Automatic Migrations on Startup
 
 When you start the server with `serve`, database migrations run automatically on startup. This ensures your database schema is always up to date.
+
+### Running migrations separately
+
+Set `database.skipMigrations: true` (or `THV_REGISTRY_DATABASE_SKIPMIGRATIONS=true`) to make `serve` start without applying migrations. Run `thv-registry-api migrate up` beforehand, for example from a Kubernetes Job or an init step. The serving process then needs only the application user's credentials, and the migration user's password, with its elevated privileges, stays out of the long-running process. `serve` does not create or migrate the schema. At startup it waits, up to five minutes, until the schema is at the newest migration and clean, so a Job and a Deployment that start together converge; it then exits with an error naming the schema version it found. A schema newer than the server supports fails at once. The check reads the version through the application user's connection. The internal health server starts only after the wait, so when you run your own Job alongside the Deployment, set the liveness probe's initial delay above the time the migrations take, or the probe restarts the pod while it waits. The `migrate` commands ignore the setting and validate only the `database` block, so one config file serves both and the migration process needs none of the serving-only files, such as a Git password file or the audit log directory. The Helm chart does this with `migrationJob.enabled`.
 
 ### Manual Migration Commands
 

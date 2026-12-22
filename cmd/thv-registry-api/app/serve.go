@@ -38,7 +38,8 @@ The server requires a configuration file (--config) that specifies:
 - Authentication configuration
 - All other operational settings
 
-Database configuration is required. Migrations run automatically on startup.
+Database configuration is required. Migrations run automatically on startup unless
+database.skipMigrations is set. Then run "migrate up" separately; serve waits for it to finish.
 
 See examples/ directory for sample configurations.`,
 		SilenceUsage: true,
@@ -157,10 +158,8 @@ func runServe(cmd *cobra.Command, opts *options) error {
 		return fmt.Errorf("database configuration is required")
 	}
 
-	// Run database migrations
-	slog.Info("Running database migrations")
-	if err := runMigrations(ctx, cfg); err != nil {
-		return fmt.Errorf("failed to run database migrations: %w", err)
+	if err := prepareSchema(ctx, cfg); err != nil {
+		return err
 	}
 
 	// Build application using the builder pattern
@@ -202,6 +201,20 @@ func runServe(cmd *cobra.Command, opts *options) error {
 
 	// Graceful shutdown
 	return app.Stop(defaultGracefulTimeout)
+}
+
+// prepareSchema applies the database migrations, or, when database.skipMigrations
+// leaves them to a separate `migrate up`, waits until that has finished.
+func prepareSchema(ctx context.Context, cfg *config.Config) error {
+	if cfg.Database.SkipMigrations {
+		slog.Info("Skipping database migrations on startup (database.skipMigrations is set)")
+		return waitForDatabaseMigrations(ctx, cfg)
+	}
+	slog.Info("Running database migrations")
+	if err := runMigrations(ctx, cfg); err != nil {
+		return fmt.Errorf("failed to run database migrations: %w", err)
+	}
+	return nil
 }
 
 // buildMigrationConnString builds a connection string for the migration user.

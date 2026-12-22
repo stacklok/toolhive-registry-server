@@ -39,7 +39,7 @@ func runMigrateUp(cmd *cobra.Command, _ []string) error {
 	}
 
 	// Load configuration
-	cfg, err := config.LoadConfig(config.WithConfigPath(configPath))
+	cfg, err := config.LoadConfig(config.WithConfigPath(configPath), config.WithDatabaseOnly())
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
 	}

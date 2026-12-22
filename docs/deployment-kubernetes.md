@@ -299,7 +299,9 @@ spec:
 
 ### Optional: Pre-Migration Job
 
-Run migrations as a separate Job before deployment:
+With the Helm chart, set `migrationJob.enabled: true`. The chart then runs `migrate up` in a pre-install and pre-upgrade hook Job and starts the server with `database.skipMigrations: true`. Put the migration credentials in `migrationJob.extraEnv` and `migrationJob.extraVolumes`, so the serving pod never holds them.
+
+Without the chart, run migrations as a separate Job before deployment:
 
 ```yaml
 apiVersion: batch/v1

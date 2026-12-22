@@ -43,5 +43,8 @@ pods.
 {{-   $_ := set $audit "enabled" true -}}
 {{- end -}}
 {{- $_ := set $cfg "audit" $audit -}}
+{{- if (.Values.migrationJob).enabled -}}
+{{-   $_ := set $cfg.database "skipMigrations" true -}}
+{{- end -}}
 {{- $cfg | toYaml -}}
 {{- end -}}
