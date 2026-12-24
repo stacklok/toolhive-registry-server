@@ -258,7 +258,7 @@ func TestExtractServer(t *testing.T) {
 				assert.Equal(t, "sse", ext.Metadata.Kubernetes.Transport)
 				assert.NotEmpty(t, ext.Metadata.Kubernetes.UID)
 				require.Len(t, sj.Remotes, 1)
-				assert.Equal(t, model.TransportTypeStreamableHTTP, sj.Remotes[0].Type)
+				assert.Equal(t, model.TransportTypeSSE, sj.Remotes[0].Type)
 				assert.Equal(t, "https://api.example.com/mcp-server", sj.Remotes[0].URL)
 			},
 		},
@@ -882,6 +882,51 @@ func TestExtractPackages(t *testing.T) {
 				assert.Equal(t, tt.wantVersion, pkg.Version)
 				assert.Equal(t, tt.wantTransport, pkg.Transport.Type)
 			}
+		})
+	}
+}
+
+func TestExtractServerRemoteTransport(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		transport string
+		proxyMode string
+		want      string
+	}{
+		{name: "sse", transport: "sse", want: "sse"},
+		{name: "sse ignores proxy mode", transport: "sse", proxyMode: "streamable-http", want: "sse"},
+		{name: "streamable-http", transport: "streamable-http", want: "streamable-http"},
+		{name: "stdio proxied as sse", transport: "stdio", proxyMode: "sse", want: "sse"},
+		{name: "stdio proxied as streamable-http", transport: "stdio", proxyMode: "streamable-http", want: "streamable-http"},
+		{name: "stdio without proxy mode", transport: "stdio", want: "streamable-http"},
+		{name: "unset", want: "streamable-http"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			result, err := extractServer(createTestMCPServer(
+				"test-server",
+				"default",
+				map[string]string{
+					defaultRegistryDescriptionAnnotation: "A test MCP server",
+					defaultRegistryURLAnnotation:         "https://example.com/mcp",
+				},
+				mcpv1beta1.MCPServerSpec{
+					Image:     "test/image:latest",
+					Transport: tt.transport,
+					ProxyMode: tt.proxyMode,
+				},
+			))
+
+			require.NoError(t, err)
+			require.Len(t, result.Remotes, 1)
+			assert.Equal(t, tt.want, result.Remotes[0].Type)
+			require.Len(t, result.Packages, 1)
+			assert.Equal(t, tt.want, result.Packages[0].Transport.Type)
 		})
 	}
 }
@@ -1547,6 +1592,38 @@ func TestExtractMCPRemoteProxy(t *testing.T) {
 					tt.checkMeta(t, result)
 				}
 			}
+		})
+	}
+}
+
+func TestExtractMCPRemoteProxyRemoteTransport(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		transport string
+		want      string
+	}{
+		{name: "sse", transport: "sse", want: "sse"},
+		{name: "streamable-http", transport: "streamable-http", want: "streamable-http"},
+		{name: "unset", want: "streamable-http"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			proxy := createTestMCPRemoteProxy("test-proxy", "default", map[string]string{
+				defaultRegistryDescriptionAnnotation: "A test MCP Remote Proxy",
+				defaultRegistryURLAnnotation:         "https://example.com/proxy",
+			})
+			proxy.Spec.Transport = tt.transport
+
+			result, err := extractMCPRemoteProxy(proxy)
+
+			require.NoError(t, err)
+			require.Len(t, result.Remotes, 1)
+			assert.Equal(t, tt.want, result.Remotes[0].Type)
 		})
 	}
 }
