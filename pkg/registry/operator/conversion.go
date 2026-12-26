@@ -79,7 +79,7 @@ func extractServer(mcpServer *mcpv1beta1.MCPServer) (*upstreamv0.ServerJSON, err
 	}
 	serverJSON.Remotes = []model.Transport{
 		{
-			Type: model.TransportTypeStreamableHTTP,
+			Type: exposedTransport(mcpServer.Spec.Transport, mcpServer.Spec.ProxyMode),
 			URL:  transportURL,
 		},
 	}
@@ -265,7 +265,7 @@ func extractMCPRemoteProxy(mcpRemoteProxy *mcpv1beta1.MCPRemoteProxy) (*upstream
 	}
 	serverJSON.Remotes = []model.Transport{
 		{
-			Type: model.TransportTypeStreamableHTTP,
+			Type: exposedTransport(mcpRemoteProxy.Spec.Transport, ""),
 			URL:  transportURL,
 		},
 	}
@@ -374,23 +374,22 @@ func applyRegistryCategory(extensions *registry.ServerExtensions, annotations ma
 	}
 }
 
+// exposedTransport returns the transport clients must use to reach the resource:
+// the declared one, or the proxy mode when a stdio server is proxied over HTTP.
+func exposedTransport(transport, proxyMode string) string {
+	if transport == model.TransportTypeStdio {
+		transport = proxyMode
+	}
+	if transport == "" {
+		return model.TransportTypeStreamableHTTP
+	}
+	return transport
+}
+
 // extractPackages extracts packages from MCPServer spec
 // MCPServer uses container images, so we create an OCI package from the image
 func extractPackages(mcpServer *mcpv1beta1.MCPServer) []model.Package {
 	var packages []model.Package
-
-	transportType := mcpServer.Spec.Transport
-	if transportType == "" {
-		transportType = model.TransportTypeStreamableHTTP
-	}
-
-	if transportType == model.TransportTypeStdio {
-		if mcpServer.Spec.ProxyMode != "" {
-			transportType = mcpServer.Spec.ProxyMode
-		} else {
-			transportType = model.TransportTypeStreamableHTTP
-		}
-	}
 
 	version := parseImageTagOrDigest(mcpServer.Spec.Image)
 	packageModel := model.Package{
@@ -398,7 +397,7 @@ func extractPackages(mcpServer *mcpv1beta1.MCPServer) []model.Package {
 		Identifier:   mcpServer.Spec.Image,
 		Version:      version,
 		Transport: model.Transport{
-			Type: transportType,
+			Type: exposedTransport(mcpServer.Spec.Transport, mcpServer.Spec.ProxyMode),
 		},
 	}
 	packages = append(packages, packageModel)
